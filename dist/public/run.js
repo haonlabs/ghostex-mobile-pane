@@ -50,6 +50,8 @@ export function initRun({ getTarget }) {
   let pollInFlight = false;
   let openToken = 0;
   let opening = false;
+  let collapsed = false;
+  try { collapsed = localStorage.getItem("mobile-pane.runCollapsed") === "1"; } catch {}
   const refreshedInstallJobs = new Set(); // install jobs whose project has been re-read
 
   const isActive = (j) => Boolean(j) && ACTIVE_PHASES.has(j.phase);
@@ -61,6 +63,12 @@ export function initRun({ getTarget }) {
 
   // ---- skeleton ----------------------------------------------------------------
   panel.setAttribute("aria-label", "Run a project");
+
+  const barStatus = Object.assign(document.createElement("span"), { id: "runBarStatus" });
+  const collapseButton = Object.assign(document.createElement("button"), { id: "runCollapse", type: "button" });
+  const bar = document.createElement("div");
+  bar.id = "runBar";
+  bar.append(barStatus, collapseButton);
 
   const pathInput = document.createElement("input");
   pathInput.id = "runPath";
@@ -112,7 +120,7 @@ export function initRun({ getTarget }) {
   log.setAttribute("aria-label", "Run output");
   log.setAttribute("tabindex", "0");
 
-  panel.replaceChildren(pathRow, note, error, options, actions, log);
+  panel.replaceChildren(bar, pathRow, note, error, options, actions, log);
 
   // ---- helpers -----------------------------------------------------------------
   let noteText = "";
@@ -311,7 +319,21 @@ export function initRun({ getTarget }) {
   // A flex drawer with only max-height stays content-sized; give the log real room once there is
   // output (or a job starting up), and keep the empty picker compact.
   function syncHeight() {
-    panel.classList.toggle("tall", isActive(job) || log.childElementCount > 0);
+    panel.classList.toggle("tall", !collapsed && (isActive(job) || log.childElementCount > 0));
+  }
+
+  function setCollapsed(value, { persist = true } = {}) {
+    collapsed = Boolean(value);
+    panel.classList.toggle("collapsed", collapsed);
+    collapseButton.setAttribute("aria-expanded", String(!collapsed));
+    collapseButton.setAttribute("aria-label", collapsed ? "Show run panel" : "Hide run panel");
+    collapseButton.title = collapsed ? "Expand run panel" : "Collapse run panel (keeps running)";
+    collapseButton.textContent = collapsed ? "▴ Show" : "▾ Hide";
+    if (persist) {
+      try { localStorage.setItem("mobile-pane.runCollapsed", collapsed ? "1" : "0"); } catch {}
+    }
+    syncHeight();
+    if (!collapsed && log.childElementCount > 0) log.scrollTop = log.scrollHeight;
   }
 
   function renderControls() {
@@ -345,8 +367,12 @@ export function initRun({ getTarget }) {
       installButton.disabled = isActive(job);
     }
 
-    phase.textContent = job ? (job.error ? `${job.phase} · ${job.error}` : job.phase) : project ? "Ready" : "";
-    device.textContent = job?.kind === "install" ? "on this Mac" : job ? `on ${deviceLabel(job.serial)}` : target ? `on ${target.label}` : "";
+    const phaseText = job ? (job.error ? `${job.phase} · ${job.error}` : job.phase) : project ? "Ready" : "";
+    const deviceText = job?.kind === "install" ? "on this Mac" : job ? `on ${deviceLabel(job.serial)}` : target ? `on ${target.label}` : "";
+    phase.textContent = phaseText;
+    device.textContent = deviceText;
+    const summary = [project?.name, phaseText, deviceText].filter(Boolean).join(" · ");
+    barStatus.textContent = summary || "Run";
   }
 
   // ---- log ---------------------------------------------------------------------
@@ -560,6 +586,7 @@ export function initRun({ getTarget }) {
   try { open = localStorage.getItem("mobile-pane.run") === "open"; } catch {}
 
   toggle.addEventListener("click", () => setOpen(panel.hidden));
+  collapseButton.addEventListener("click", () => setCollapsed(!collapsed));
   openButton.addEventListener("click", () => openProject(pathInput.value));
   refreshButton.addEventListener("click", () => openProject(project?.path ?? pathInput.value, { refresh: true }));
   pathInput.addEventListener("keydown", (event) => {
@@ -576,6 +603,7 @@ export function initRun({ getTarget }) {
   clearButton.addEventListener("click", clearLogView);
 
   // A project typed into the field (or picked from the datalist) still needs Open.
+  setCollapsed(collapsed, { persist: false });
   setOpen(open, { persist: false });
   renderProject();
   renderControls();
