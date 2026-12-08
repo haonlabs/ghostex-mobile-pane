@@ -102,6 +102,31 @@
   #runLog { flex: 1 1 60px; min-height: 60px; margin: 0; padding: 8px 12px; overflow: auto; font: 12px/1.35 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); }
   #runLog .err { color: var(--bad); }
   #runLog .info { color: var(--muted); }
+  /* ===== Button redesign · piece 3: device switcher ==========================
+     #devicesPanel is the switcher menu: Running (with ↻), Start a device, then
+     the collapsed Wi-Fi block and the idle-shutdown setting. */
+  #devicesPanel { inset: 44px auto auto 8px; }
+  #devicesPanel h2 { display: flex; align-items: center; gap: 6px; }
+  #devicesPanel h2 .btn { margin-left: auto; height: 22px; width: 22px; }
+  #devicesPanel .row.run { width: 100%; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  #devicesPanel .row.run:hover:not(:disabled) { background: color-mix(in srgb, var(--focus) 10%, transparent); }
+  #devicesPanel .row.run.sel { background: color-mix(in srgb, var(--focus) 16%, transparent); }
+  #devicesPanel .row.run:disabled { cursor: default; opacity: 0.55; }
+  #devicesPanel .row.run small { display: block; color: var(--muted); font-size: 12px; }
+  #devicesPanel .row.run:disabled .dot { background: var(--muted); }
+  #wifiToggle { display: flex; align-items: center; width: calc(100% - 12px); margin: 6px; padding: 6px; border: 0; border-radius: 6px; background: none; color: var(--fg); text-align: left; }
+  #wifiToggle:hover { background: color-mix(in srgb, var(--focus) 10%, transparent); }
+  #wifiToggle[aria-expanded="true"] { color: var(--muted); }
+  #wifiBlock { border-top: 1px solid var(--line); }
+  /* ===== Button redesign · piece 4: ⋯ menu ================================= */
+  #moreMenu { position: fixed; inset: 44px 8px auto auto; margin: 0; width: 260px; padding: 6px; background: var(--bar); color: var(--fg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.25); }
+  #moreMenu button { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: auto; padding: 6px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; }
+  #moreMenu button:hover:not(:disabled) { background: color-mix(in srgb, var(--focus) 10%, transparent); }
+  #moreMenu button:disabled { opacity: 0.45; }
+  #moreMenu .chk { width: 20px; text-align: center; color: var(--focus); visibility: hidden; flex: none; }
+  #moreMenu [aria-pressed="true"] .chk { visibility: visible; }
+  #moreMenu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
+  #moreMenu .hint { margin: 0; padding: 6px 6px 6px 34px; color: var(--muted); font-size: 12px; }
 </style>
 </head>
 <body>
@@ -137,46 +162,59 @@
   <button id="runToggle" class="btn" aria-expanded="false" aria-pressed="false" aria-controls="runPanel" title="Show or hide the App panel">
     <svg class="i" aria-hidden="true"><use href="#i-panel"/></svg><span class="label">App</span>
   </button>
-  <button id="moreButton" class="btn icon" title="More" aria-label="More"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+  <button id="moreButton" class="btn icon" popovertarget="moreMenu" aria-haspopup="menu" aria-controls="moreMenu" title="More" aria-label="More"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
 </header>
-<!-- Parked until pieces 3–5 re-home them; ids and handlers stay live so the existing JS keeps working.
-     #targets, #refresh → device switcher (3) · #frame, #bench → ⋯ menu (4) · #status, #hud → status strip (5) -->
+<!-- Parked until piece 5 re-homes them; ids and handlers stay live so the existing JS keeps working. -->
 <div id="parked" hidden>
-  <select id="targets" aria-label="Device"></select>
-  <button id="refresh" title="Refresh devices" aria-label="Refresh devices">↻</button>
-  <button id="frame" title="Show a device frame around the screen" aria-pressed="true">Frame</button>
-  <button id="bench" title="Measure input-to-screen latency: opens a test page on the device and taps it 20 times">Bench</button>
   <span id="status">Loading devices…</span>
   <span id="hud"></span>
 </div>
 <main id="stage"></main>
 <section id="runPanel" hidden></section>
 <div id="devicesPanel" popover>
-  <h2>Android phones over Wi-Fi</h2>
-  <div class="wifiBar">
-    <button id="qrStart">Pair with QR</button>
-    <button id="codeToggle" aria-expanded="false" aria-controls="codeForm">Pair with code</button>
-  </div>
-  <div id="qrBox" hidden>
-    <div id="qrImg"></div>
-    <ol>
-      <li>On the phone: Settings › Developer options › Wireless debugging (same Wi-Fi as this Mac).</li>
-      <li>Tap Pair device with QR code and scan this.</li>
-    </ol>
-    <p id="qrStatus" role="status"></p>
-    <button id="qrCancel">Cancel</button>
-  </div>
-  <form id="codeForm" hidden>
-    <select id="pairTarget" aria-label="Phone showing a pairing code"></select>
-    <input id="pairAddress" placeholder="IP address:port, from the phone" aria-label="IP address and port" autocomplete="off" spellcheck="false">
-    <input id="pairCode" placeholder="6-digit code" aria-label="Pairing code" inputmode="numeric" maxlength="6" autocomplete="off">
-    <button id="pairSubmit">Pair &amp; connect</button>
-    <p>On the phone: Wireless debugging › Pair device with pairing code. Leave the code empty to connect an already paired phone by the IP address &amp; Port on its Wireless debugging screen.</p>
-  </form>
-  <p id="wifiError" class="error" role="alert" hidden></p>
-  <div id="wifiList"></div>
+  <h2>Running
+    <button id="refresh" class="btn icon" title="Refresh devices" aria-label="Refresh devices"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+  </h2>
+  <div id="runningList"></div>
+  <h2>Start a device</h2>
   <div id="emuList"></div>
+  <button id="wifiToggle" type="button" aria-expanded="false" aria-controls="wifiBlock">Add a phone over Wi-Fi…</button>
+  <div id="wifiBlock" hidden>
+    <div class="wifiBar">
+      <button id="qrStart">Pair with QR</button>
+      <button id="codeToggle" aria-expanded="false" aria-controls="codeForm">Pair with code</button>
+    </div>
+    <div id="qrBox" hidden>
+      <div id="qrImg"></div>
+      <ol>
+        <li>On the phone: Settings › Developer options › Wireless debugging (same Wi-Fi as this Mac).</li>
+        <li>Tap Pair device with QR code and scan this.</li>
+      </ol>
+      <p id="qrStatus" role="status"></p>
+      <button id="qrCancel">Cancel</button>
+    </div>
+    <form id="codeForm" hidden>
+      <select id="pairTarget" aria-label="Phone showing a pairing code"></select>
+      <input id="pairAddress" placeholder="IP address:port, from the phone" aria-label="IP address and port" autocomplete="off" spellcheck="false">
+      <input id="pairCode" placeholder="6-digit code" aria-label="Pairing code" inputmode="numeric" maxlength="6" autocomplete="off">
+      <button id="pairSubmit">Pair &amp; connect</button>
+      <p>On the phone: Wireless debugging › Pair device with pairing code. Leave the code empty to connect an already paired phone by the IP address &amp; Port on its Wireless debugging screen.</p>
+    </form>
+    <p id="wifiError" class="error" role="alert" hidden></p>
+    <div id="wifiList"></div>
+  </div>
   <label class="setting"><input type="checkbox" id="shutdownIdle"> Shut down emulators when a project is done</label>
+</div>
+<div id="moreMenu" popover role="menu" aria-label="More">
+  <button id="frame" type="button" role="menuitemcheckbox" aria-checked="true" aria-pressed="true" title="Show a device frame around the screen">
+    <span class="chk" aria-hidden="true">✓</span> Device frame
+  </button>
+  <button id="bench" type="button" role="menuitem" title="Measure input-to-screen latency: opens a test page on the device and taps it 20 times">
+    <span class="chk" aria-hidden="true"></span> Measure input latency…
+  </button>
+  <hr>
+  <p class="hint" data-only="android">Right click · Back</p>
+  <p class="hint">Option+drag · Pinch</p>
 </div>
 <textarea id="ime" aria-label="Keyboard input for the device" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
 <script type="module">
@@ -206,22 +244,55 @@ const request = (obj) => send(JSON.stringify(obj));
 
 // ---- targets & stream --------------------------------------------------------
 
-async function loadTargets(preferKey) {
-  const [devices, sims] = await Promise.all([fetch("/devices").then((r) => r.json()), fetch("/sims").then((r) => r.json())]);
-  const targets = [
+/** Every device the switcher can show: adb devices and booted/booting simulators. */
+function toTargets(devices, sims) {
+  return [
     ...devices.map((d) => ({ key: `android:${d.serial}`, kind: "android", id: d.serial, short: d.model || d.serial, label: `${d.model} (${d.serial})`, ready: d.state === "device", note: d.state })),
     ...sims.filter((s) => s.state !== "stopped").map((s) => ({ key: `ios:${s.udid}`, kind: "ios", id: s.udid, short: s.name, label: `${s.name} (${s.runtime})`, ready: s.state === "running", note: s.state })),
   ];
-  $("targets").replaceChildren(...targets.map((t) => new Option(`${t.label}${t.ready ? "" : ` · ${t.note}`}`, t.key)));
+}
+
+/** The Running section of the switcher menu: click a ready row to show that device. */
+let runningSig = "";
+function renderRunning(targets, shownKey) {
+  // The panel polls every second; rebuilding identical rows would swallow clicks mid-press.
+  const sig = JSON.stringify([targets, shownKey]);
+  if (sig === runningSig) return;
+  runningSig = sig;
+  if (!targets.length) {
+    $("runningList").replaceChildren(Object.assign(document.createElement("p"), { textContent: "No device running. Start one below, add a phone over Wi-Fi, or plug in a phone and refresh." }));
+    return;
+  }
+  $("runningList").replaceChildren(...targets.map((t) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `row run${t.key === shownKey ? " sel" : ""}`;
+    button.disabled = !t.ready;
+    const name = Object.assign(document.createElement("span"), { className: "name", textContent: t.short });
+    name.append(Object.assign(document.createElement("small"), {
+      textContent: `${t.kind === "ios" ? "iOS" : "Android"} · ${t.ready ? (t.key === shownKey ? "showing" : "running") : t.note}`,
+    }));
+    button.append(Object.assign(document.createElement("span"), { className: "dot" }), name);
+    if (t.ready) button.onclick = () => {
+      $("devicesPanel").hidePopover();
+      loadTargets(t.key).catch((e) => setStatus(e.message, true));
+    };
+    return button;
+  }));
+}
+
+async function loadTargets(preferKey) {
+  const [devices, sims] = await Promise.all([fetch("/devices").then((r) => r.json()), fetch("/sims").then((r) => r.json())]);
+  const targets = toTargets(devices, sims);
   const ready = targets.filter((t) => t.ready);
+  const pick = ready.find((t) => t.key === preferKey) ?? ready.find((t) => t.key === current?.key) ?? ready[0];
+  renderRunning(targets, pick?.key);
   if (!ready.length) {
     stop();
     setStatus("No device running. Start one from the device menu, connect a phone over Wi-Fi there, or plug in a phone and refresh.");
     if (!$("devicesPanel").matches(":popover-open")) $("devicesPanel").showPopover();
     return;
   }
-  const pick = ready.find((t) => t.key === preferKey) ?? ready.find((t) => t.key === current?.key) ?? ready[0];
-  $("targets").value = pick.key;
   if (pick.key !== current?.key || !worker) start(pick);
 }
 
@@ -373,10 +444,9 @@ async function stopTarget(key, doStop) {
 }
 
 function renderPanel(avds, sims) {
-  const heading = (t) => Object.assign(document.createElement("h2"), { textContent: t });
   const note = (t) => Object.assign(document.createElement("p"), { textContent: t });
-  const items = [heading("Android emulators")];
-  if (!avds.length) items.push(note("None. Create one in Android Studio › Device Manager."));
+  const items = [];
+  if (!avds.length) items.push(note("No Android emulator. Create one in Android Studio › Device Manager."));
   for (const a of avds) {
     items.push(row(a.name.replaceAll("_", " "), stateLabel(a), !!a.error, a.state === "stopped" ? "Start" : "Stop", () =>
       a.state === "stopped"
@@ -384,8 +454,7 @@ function renderPanel(avds, sims) {
         : stopTarget(`android:${a.serial}`, () => postJson("/avds/stop", { serial: a.serial })),
     ));
   }
-  items.push(heading("iOS Simulators"));
-  if (!sims.length) items.push(note("None (needs macOS with Xcode)."));
+  if (!sims.length) items.push(note("No iOS Simulator (needs macOS with Xcode)."));
   for (const s of sims) {
     items.push(row(`${s.name} · ${s.runtime}`, stateLabel(s), !!s.error, s.state === "stopped" ? "Start" : "Stop", () =>
       s.state === "stopped"
@@ -398,9 +467,10 @@ function renderPanel(avds, sims) {
 
 async function refreshPanel() {
   clearTimeout(panelTimer);
-  const [avds, sims, wifi] = await Promise.all(["/avds", "/sims", "/wifi"].map((p) => fetch(p).then((r) => r.json())));
+  const [avds, sims, wifi, devices] = await Promise.all(["/avds", "/sims", "/wifi", "/devices"].map((p) => fetch(p).then((r) => r.json())));
   renderPanel(avds, sims);
   await renderWifi(wifi);
+  renderRunning(toTargets(devices, sims), current?.key);
   let readyKey = null;
   if (waitingFor?.startsWith("avd:")) {
     const a = avds.find((x) => `avd:${x.name}` === waitingFor && x.state === "running");
@@ -540,6 +610,11 @@ $("codeForm").onsubmit = async (e) => {
 };
 
 $("devicesPanel").addEventListener("toggle", (e) => e.newState === "open" && refreshPanel().catch((err) => setStatus(err.message, true)));
+// "Add a phone over Wi-Fi…" unfolds the pairing block (QR, code, restart adb, phone list).
+$("wifiToggle").onclick = () => {
+  $("wifiBlock").hidden = !$("wifiBlock").hidden;
+  $("wifiToggle").setAttribute("aria-expanded", String(!$("wifiBlock").hidden));
+};
 // Stored by the server (the agent CLI reads it too), not in localStorage.
 fetch("/settings").then((r) => r.json()).then((s) => ($("shutdownIdle").checked = s.shutdownIdle), () => {});
 $("shutdownIdle").onchange = (e) => postJson("/settings", { shutdownIdle: e.target.checked }).catch((err) => { e.target.checked = !e.target.checked; setStatus(err.message, true); });
@@ -553,6 +628,9 @@ let frameOn = true;
 try { frameOn = localStorage.getItem("mobile-pane.frame") !== "off"; } catch {}
 
 function layoutDevice() {
+  // The frame button is menu state, so keep it in sync even before a stream exists.
+  $("frame").setAttribute("aria-pressed", String(frameOn));
+  $("frame").setAttribute("aria-checked", String(frameOn));
   const device = canvas?.parentElement;
   if (!device || !video) return;
   const spec = current.kind === "ios" ? (/iPad/i.test(current.label) ? FRAMES.ipad : FRAMES.iphone) : FRAMES.android;
@@ -567,14 +645,15 @@ function layoutDevice() {
   device.style.setProperty("--outer-r", `${(spec.radius * (1 - 2 * f) + f) * 100}cqmin`);
   device.classList.toggle("landscape", !portrait);
   device.classList.toggle("bare", !frameOn);
-  $("frame").setAttribute("aria-pressed", String(frameOn));
 }
 
 $("frame").onclick = () => {
   frameOn = !frameOn;
   try { localStorage.setItem("mobile-pane.frame", frameOn ? "on" : "off"); } catch {}
   layoutDevice();
+  $("moreMenu").hidePopover();
 };
+layoutDevice(); // show the stored frame setting before the first stream
 
 /** Pointer position → video-frame pixels (the canvas is exactly the screen; the letterbox math is kept for safety). */
 function toVideo(e, clamp) {
@@ -844,9 +923,11 @@ async function runBench(taps = 20) {
   }
 }
 
-$("bench").onclick = () => runBench();
+$("bench").onclick = () => {
+  $("moreMenu").hidePopover();
+  runBench();
+};
 document.querySelectorAll("[data-action]").forEach((b) => (b.onclick = () => ACTIONS[b.dataset.action]()));
-$("targets").onchange = () => loadTargets($("targets").value).catch((e) => setStatus(e.message, true));
 $("refresh").onclick = () => loadTargets().catch((e) => setStatus(e.message, true));
 // Hidden pane: stop decoding but keep the connection; on return ask for a keyframe.
 document.addEventListener("visibilitychange", () => worker?.postMessage({ type: document.hidden ? "pause" : "resume" }));
