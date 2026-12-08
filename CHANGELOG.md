@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.9.6] - {PR_MERGE_DATE}
+
+- Agent `install` and `launch` open the Mobile Pane view for real now: it appears beside the chat. They call gxserver's `openExtensionView` for the session the pane belongs to instead of `ghostex extensions open`, which only added a hidden background tab and left the view panel closed (or waited on an Open toast). Falls back to the CLI on older Ghostex.
+- In a coordinator thread, the pane opens in the coordinator's chat (the one the user is watching); otherwise beside the calling session's chat.
+
 ## [0.9.5] - {PR_MERGE_DATE}
 
 - **Run** panel: opens the current session's project automatically and follows it when the project changes, with a **Change** button to pick a custom folder (folders that aren't Flutter or Android projects fall back to the folder field with a short note).
