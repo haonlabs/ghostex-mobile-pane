@@ -108,7 +108,10 @@
   #devicesPanel { inset: 44px auto auto 8px; }
   #devicesPanel h2 { display: flex; align-items: center; gap: 6px; }
   #devicesPanel h2 .btn { margin-left: auto; height: 22px; width: 22px; }
-  #devicesPanel .row.run { width: 100%; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  #devicesPanel .runRow { display: flex; align-items: center; gap: 4px; }
+  #devicesPanel .runRow + .runRow { border-top: 1px solid var(--line); }
+  #devicesPanel .runRow .btn { flex: none; height: 24px; width: 24px; }
+  #devicesPanel .row.run { flex: 1; min-width: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   #devicesPanel .row.run:hover:not(:disabled) { background: color-mix(in srgb, var(--focus) 10%, transparent); }
   #devicesPanel .row.run.sel { background: color-mix(in srgb, var(--focus) 16%, transparent); }
   #devicesPanel .row.run:disabled { cursor: default; opacity: 0.55; }
@@ -289,7 +292,8 @@ function toTargets(devices, sims) {
   ];
 }
 
-/** The Running section of the switcher menu: click a ready row to show that device. */
+/** The Running section of the switcher menu: click a ready row to show that device.
+    Emulators and Simulators get their own Stop, which must not switch to that device. */
 let runningSig = "";
 function renderRunning(targets, shownKey) {
   // The panel polls every second; rebuilding identical rows would swallow clicks mid-press.
@@ -301,6 +305,8 @@ function renderRunning(targets, shownKey) {
     return;
   }
   $("runningList").replaceChildren(...targets.map((t) => {
+    const wrap = document.createElement("div");
+    wrap.className = "runRow";
     const button = document.createElement("button");
     button.type = "button";
     button.className = `row run${t.key === shownKey ? " sel" : ""}`;
@@ -314,7 +320,29 @@ function renderRunning(targets, shownKey) {
       $("devicesPanel").hidePopover();
       loadTargets(t.key).catch((e) => setStatus(e.message, true));
     };
-    return button;
+    wrap.append(button);
+    // Only emulators and Simulators can be stopped; physical phones never show this.
+    const stopRequest = t.kind === "ios" ? ["/sims/shutdown", { udid: t.id }]
+      : /^emulator-\d+$/.test(t.id) ? ["/avds/stop", { serial: t.id }] : null;
+    if (stopRequest) {
+      const stopButton = document.createElement("button");
+      stopButton.type = "button";
+      stopButton.className = "btn icon";
+      stopButton.title = `Stop ${t.short}`;
+      stopButton.setAttribute("aria-label", `Stop ${t.short}`);
+      stopButton.innerHTML = '<svg class="i" aria-hidden="true"><use href="#i-stop"/></svg>';
+      stopButton.onclick = async () => {
+        stopButton.disabled = true;
+        try {
+          await stopTarget(t.key, () => postJson(...stopRequest));
+        } catch (e) {
+          setStatus(e.message, true);
+          stopButton.disabled = false;
+        }
+      };
+      wrap.append(stopButton);
+    }
+    return wrap;
   }));
 }
 
@@ -485,6 +513,7 @@ function renderPanel(avds, sims) {
   const items = [];
   if (!avds.length) items.push(note("No Android emulator. Create one in Android Studio › Device Manager."));
   for (const a of avds) {
+    if (a.state === "running") continue; // running ones stop from their Running row
     items.push(row(a.name.replaceAll("_", " "), stateLabel(a), !!a.error, a.state === "stopped" ? "Start" : "Stop", () =>
       a.state === "stopped"
         ? ((waitingFor = `avd:${a.name}`), postJson("/avds/start", { name: a.name }))
@@ -493,6 +522,7 @@ function renderPanel(avds, sims) {
   }
   if (!sims.length) items.push(note("No iOS Simulator (needs macOS with Xcode)."));
   for (const s of sims) {
+    if (s.state === "running") continue; // running ones stop from their Running row
     items.push(row(`${s.name} · ${s.runtime}`, stateLabel(s), !!s.error, s.state === "stopped" ? "Start" : "Stop", () =>
       s.state === "stopped"
         ? ((waitingFor = `ios:${s.udid}`), postJson("/sims/boot", { udid: s.udid }))

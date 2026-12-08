@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.9.8] - {PR_MERGE_DATE}
+
+- Device switcher: each running emulator or Simulator now has its own **Stop** button on its row in **Running**, so stopping no longer means hunting for it under **Start a device**. **Start a device** lists only devices that can be started; physical phones never show Stop.
+
 ## [0.9.7] - {PR_MERGE_DATE}
 
 - Button redesign: the toolbar is one row again, with the device switcher followed by Back / Home / Recents / Rotate; the switcher menu lists running devices, starts and stops emulators and Simulators, refreshes, and holds Wi-Fi pairing.
