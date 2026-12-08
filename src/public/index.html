@@ -127,6 +127,37 @@
   #moreMenu [aria-pressed="true"] .chk { visibility: visible; }
   #moreMenu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
   #moreMenu .hint { margin: 0; padding: 6px 6px 6px 34px; color: var(--muted); font-size: 12px; }
+  /* ===== Button redesign · piece 5: status strip =============================
+     Messages and stream numbers move under the stage: one 20px line, ellipsized,
+     red when bad, hidden while both are empty. */
+  #statusStrip { display: flex; gap: 8px; align-items: center; height: 20px; padding: 0 10px; font-size: 11px; color: var(--muted); background: var(--bar); border-top: 1px solid var(--line); }
+  #statusStrip:not(:has(#status:not(:empty), #hud:not(:empty))) { display: none; }
+  #status { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #status.bad { color: var(--bad); }
+  #hud { flex: none; margin-left: auto; font: 11px/1 ui-monospace, monospace; white-space: nowrap; }
+  /* ===== Button redesign · piece 6: Run panel ===============================
+     The Run bar keeps Run / Stop / hot reload one click away when the panel is
+     collapsed; labels become icons under 420px. The device is named once, only
+     when the job's target differs from the shown one. Clear sits inside the log. */
+  #runPanel { container-type: inline-size; }
+  #runBar .spacer { flex: 1; min-width: 4px; }
+  #runBarStatus { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #runBarStatus .proj { font-weight: 600; color: var(--fg); }
+  #runBar .phase { display: inline-flex; align-items: center; gap: 5px; flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; }
+  #runBar .phase .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--good); flex: none; }
+  #runBar .phase.bad .dot { background: var(--bad); }
+  #runBar .phase[hidden], #runBar .meta[hidden], #runBar .btn[hidden], #runInstallRow[hidden] { display: none; }
+  #runBar .meta { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+  #runPanel .lbl { flex: none; color: var(--muted); font-size: 12px; }
+  #runInstallRow { gap: 8px; }
+  #runLogWrap { position: relative; display: flex; flex: 1 1 60px; min-height: 60px; }
+  #runLog { flex: 1; min-height: 0; padding-right: 64px; }
+  #runClear { position: absolute; top: 6px; right: 8px; height: 22px; padding: 0 8px; font-size: 11px; }
+  @container (max-width: 419px) {
+    #runBar .btn .label { display: none; }
+    #runBar .btn:not(.icon) { width: 28px; padding: 0; justify-content: center; }
+    #runBar .meta { display: none; }
+  }
 </style>
 </head>
 <body>
@@ -164,12 +195,11 @@
   </button>
   <button id="moreButton" class="btn icon" popovertarget="moreMenu" aria-haspopup="menu" aria-controls="moreMenu" title="More" aria-label="More"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
 </header>
-<!-- Parked until piece 5 re-homes them; ids and handlers stay live so the existing JS keeps working. -->
-<div id="parked" hidden>
+<main id="stage"></main>
+<div id="statusStrip">
   <span id="status">Loading devices…</span>
   <span id="hud"></span>
 </div>
-<main id="stage"></main>
 <section id="runPanel" hidden></section>
 <div id="devicesPanel" popover>
   <h2>Running
@@ -234,6 +264,13 @@ let video = null; // { width, height, orientation } as displayed (upright); inpu
 function setStatus(text, bad = false) {
   $("status").textContent = text;
   $("status").className = bad ? "bad" : "";
+}
+// Piece 5: the single-line status strip shows the full message on hover.
+{
+  const status = $("status");
+  status.title = status.textContent;
+  new MutationObserver(() => { status.title = status.textContent; })
+    .observe(status, { childList: true, characterData: true, subtree: true });
 }
 
 /** Binary messages go to the device; JSON strings are requests for the server. */
