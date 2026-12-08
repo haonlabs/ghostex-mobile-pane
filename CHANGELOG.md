@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.9.7] - {PR_MERGE_DATE}
+
+- Button redesign: the toolbar is one row again, with the device switcher followed by Back / Home / Recents / Rotate; the switcher menu lists running devices, starts and stops emulators and Simulators, refreshes, and holds Wi-Fi pairing.
+- Frame and the input-latency bench moved into a ⋯ menu. Status messages and stream stats sit in a strip under the stage, and the Run panel keeps Run, Stop and hot reload one click away when collapsed, with the device named once.
+
 ## [0.9.6] - {PR_MERGE_DATE}
 
 - Agent `install` and `launch` open the Mobile Pane view for real now: it appears beside the chat. They call gxserver's `openExtensionView` for the session the pane belongs to instead of `ghostex extensions open`, which only added a hidden background tab and left the view panel closed (or waited on an Open toast). Falls back to the CLI on older Ghostex.
