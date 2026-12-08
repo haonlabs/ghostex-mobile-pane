@@ -669,6 +669,7 @@ export function initRun({ getTarget }) {
   function setOpen(value, { persist = true } = {}) {
     panel.hidden = !value;
     toggle.setAttribute("aria-expanded", String(value));
+    toggle.setAttribute("aria-pressed", String(value));
     if (persist) {
       try { localStorage.setItem("mobile-pane.run", value ? "open" : "closed"); } catch {}
     }

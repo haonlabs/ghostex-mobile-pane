@@ -5,20 +5,43 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mobile Pane</title>
 <style>
-  :root { --bg: #f4f4f5; --fg: #18181b; --muted: #71717a; --bar: #ffffff; --line: #e4e4e7; --bad: #b91c1c; --focus: #2563eb; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #0e0e10; --fg: #f4f4f5; --muted: #a1a1aa; --bar: #18181b; --line: #27272a; --bad: #f87171; --focus: #60a5fa; } }
+  :root { --bg: #f4f4f5; --fg: #18181b; --muted: #71717a; --bar: #ffffff; --line: #e4e4e7; --bad: #b91c1c; --focus: #2563eb; --good: #16a34a; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #0e0e10; --fg: #f4f4f5; --muted: #a1a1aa; --bar: #18181b; --line: #27272a; --bad: #f87171; --focus: #60a5fa; --good: #4ade80; } }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body { display: flex; flex-direction: column; background: var(--bg); color: var(--fg); font: 13px/1.4 system-ui, sans-serif; }
-  header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; background: var(--bar); border-bottom: 1px solid var(--line); }
+  header { display: flex; flex-wrap: nowrap; gap: 6px; align-items: center; padding: 6px 8px; background: var(--bar); border-bottom: 1px solid var(--line); container-type: inline-size; }
   select, button { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
   select { max-width: 100%; }
   button { min-width: 30px; }
-  .group { display: flex; gap: 4px; }
-  body[data-platform="ios"] [data-only="android"], body[data-platform="android"] [data-only="ios"], body:not([data-platform]) .group { display: none; }
+  body[data-platform="ios"] [data-only="android"], body[data-platform="android"] [data-only="ios"], body:not([data-platform]) #keys { display: none; }
+  body[data-platform="ios"] #keys [data-only="android"] + .btn { border-left: 0; }
   #status { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
   #status.bad { color: var(--bad); }
   #hud { margin-left: auto; color: var(--muted); font: 12px ui-monospace, monospace; white-space: nowrap; }
+  /* ===== Button redesign · pieces 0–2 =========================================
+     Shared buttons/icons (0), toolbar skeleton (1), device keys (2).
+     Piece 3 (device switcher), 4 (⋯ menu), 5 (status strip) and 6 (Run panel)
+     each add their own commented section further down; keep them separate. */
+  svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; min-width: 0; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); white-space: nowrap; flex: none; font-size: 13px; }
+  .btn.icon { width: 28px; padding: 0; justify-content: center; }
+  .btn.primary { background: var(--focus); border-color: var(--focus); color: #fff; }
+  .btn[aria-pressed="true"] { border-color: var(--focus); color: var(--focus); }
+  .seg { display: inline-flex; flex: none; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg .btn { border: 0; border-radius: 0; background: transparent; }
+  .seg .btn + .btn { border-left: 1px solid var(--line); }
+  /* 1. Toolbar skeleton: one row, switcher shrinks with an ellipsis. */
+  header .spacer { flex: 1; min-width: 4px; }
+  #deviceSwitch { flex: 0 1 auto; min-width: 0; justify-content: flex-start; }
+  #deviceSwitch .name { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  #deviceSwitch .kind { color: var(--muted); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--good); flex: none; }
+  @container (max-width: 419px) {
+    #runToggle { width: 28px; padding: 0; justify-content: center; }
+    #runToggle .label { display: none; }
+    #deviceSwitch .kind { display: none; }
+  }
   #stage { flex: 1; min-height: 0; display: grid; place-items: center; container-type: size; }
   /* Device frame. Our own for every device: the streams carry only the screen (headless emulator,
      simulator framebuffer), never an emulator skin. .device is fitted into the stage with container
@@ -82,22 +105,50 @@
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M16 5 8 12l8 7z"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></symbol>
+  <symbol id="i-recents" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v5h-5"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3 5 14h6l-1 7 8-11h-6z"/></symbol>
+  <symbol id="i-restart" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4v5h5"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="m7 14 5-5 5 5"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v5h-5"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 14h16"/><path d="m9 17 0 0"/></symbol>
+</svg>
 <header>
+  <button id="deviceSwitch" class="btn" popovertarget="devicesPanel" title="Switch or start a device">
+    <span class="dot" id="switchDot" hidden></span>
+    <span class="name" id="switchName">No device</span>
+    <span class="kind" id="switchKind" hidden></span>
+    <svg class="i" aria-hidden="true"><use href="#i-down"/></svg>
+  </button>
+  <span class="seg" id="keys">
+    <button class="btn icon" data-action="back" data-only="android" title="Back (right click)" aria-label="Back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
+    <button class="btn icon" data-action="home" title="Home" aria-label="Home"><svg class="i" aria-hidden="true"><use href="#i-home"/></svg></button>
+    <button class="btn icon" data-action="recents" title="Recent apps" aria-label="Recent apps"><svg class="i" aria-hidden="true"><use href="#i-recents"/></svg></button>
+    <button class="btn icon" data-action="rotate" title="Rotate" aria-label="Rotate"><svg class="i" aria-hidden="true"><use href="#i-rotate"/></svg></button>
+  </span>
+  <span class="spacer"></span>
+  <button id="runToggle" class="btn" aria-expanded="false" aria-pressed="false" aria-controls="runPanel" title="Show or hide the App panel">
+    <svg class="i" aria-hidden="true"><use href="#i-panel"/></svg><span class="label">App</span>
+  </button>
+  <button id="moreButton" class="btn icon" title="More" aria-label="More"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+</header>
+<!-- Parked until pieces 3–5 re-home them; ids and handlers stay live so the existing JS keeps working.
+     #targets, #refresh → device switcher (3) · #frame, #bench → ⋯ menu (4) · #status, #hud → status strip (5) -->
+<div id="parked" hidden>
   <select id="targets" aria-label="Device"></select>
   <button id="refresh" title="Refresh devices" aria-label="Refresh devices">↻</button>
-  <button popovertarget="devicesPanel" title="Start or stop emulators and simulators">Devices</button>
-  <button id="runToggle" aria-expanded="false" aria-controls="runPanel" title="Run a Flutter or Android project on this device">Run</button>
-  <span class="group">
-    <button data-action="back" data-only="android" title="Back (right click)" aria-label="Back">◁</button>
-    <button data-action="home" title="Home" aria-label="Home">○</button>
-    <button data-action="recents" title="Recent apps" aria-label="Recent apps">▢</button>
-    <button data-action="rotate" title="Rotate" aria-label="Rotate">⟳</button>
-    <button id="frame" title="Show a device frame around the screen" aria-pressed="true">Frame</button>
-    <button id="bench" title="Measure input-to-screen latency: opens a test page on the device and taps it 20 times">Bench</button>
-  </span>
+  <button id="frame" title="Show a device frame around the screen" aria-pressed="true">Frame</button>
+  <button id="bench" title="Measure input-to-screen latency: opens a test page on the device and taps it 20 times">Bench</button>
   <span id="status">Loading devices…</span>
   <span id="hud"></span>
-</header>
+</div>
 <main id="stage"></main>
 <section id="runPanel" hidden></section>
 <div id="devicesPanel" popover>
@@ -158,14 +209,14 @@ const request = (obj) => send(JSON.stringify(obj));
 async function loadTargets(preferKey) {
   const [devices, sims] = await Promise.all([fetch("/devices").then((r) => r.json()), fetch("/sims").then((r) => r.json())]);
   const targets = [
-    ...devices.map((d) => ({ key: `android:${d.serial}`, kind: "android", id: d.serial, label: `${d.model} (${d.serial})`, ready: d.state === "device", note: d.state })),
-    ...sims.filter((s) => s.state !== "stopped").map((s) => ({ key: `ios:${s.udid}`, kind: "ios", id: s.udid, label: `${s.name} (${s.runtime})`, ready: s.state === "running", note: s.state })),
+    ...devices.map((d) => ({ key: `android:${d.serial}`, kind: "android", id: d.serial, short: d.model || d.serial, label: `${d.model} (${d.serial})`, ready: d.state === "device", note: d.state })),
+    ...sims.filter((s) => s.state !== "stopped").map((s) => ({ key: `ios:${s.udid}`, kind: "ios", id: s.udid, short: s.name, label: `${s.name} (${s.runtime})`, ready: s.state === "running", note: s.state })),
   ];
   $("targets").replaceChildren(...targets.map((t) => new Option(`${t.label}${t.ready ? "" : ` · ${t.note}`}`, t.key)));
   const ready = targets.filter((t) => t.ready);
   if (!ready.length) {
     stop();
-    setStatus("No device running. Start one from Devices, connect a phone over Wi-Fi there, or plug in a phone and ↻.");
+    setStatus("No device running. Start one from the device menu, connect a phone over Wi-Fi there, or plug in a phone and refresh.");
     if (!$("devicesPanel").matches(":popover-open")) $("devicesPanel").showPopover();
     return;
   }
@@ -183,6 +234,10 @@ function stop() {
   delete document.body.dataset.platform;
   stage.replaceChildren();
   $("hud").textContent = "";
+  $("switchName").textContent = "No device";
+  $("switchDot").hidden = true;
+  $("switchKind").hidden = true;
+  $("deviceSwitch").title = "Switch or start a device";
 }
 
 let streamOpts = {}; // { transport, video, maxSize } of the running stream
@@ -191,6 +246,11 @@ function start(target, opts = {}) {
   stop();
   current = target;
   document.body.dataset.platform = target.kind;
+  $("switchName").textContent = target.short ?? target.label;
+  $("switchDot").hidden = false;
+  $("switchKind").textContent = target.kind === "ios" ? "iOS" : "Android";
+  $("switchKind").hidden = false;
+  $("deviceSwitch").title = `Switch or start a device · ${target.label}`;
   setStatus(`Connecting to ${target.label}…`);
   // A canvas can only be transferred once, so every stream gets a fresh one.
   canvas = document.createElement("canvas");
@@ -244,7 +304,7 @@ function start(target, opts = {}) {
     } else if (data.type === "closed") {
       worker?.terminate(); // ↻ or picking the device starts it again
       worker = null;
-      setStatus("Stream closed. Pick the device or ↻ to reconnect.", true);
+      setStatus("Stream closed. Reconnect from the device menu.", true);
     }
   };
   worker.postMessage({ type: "start", url: `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/video?${query}`, canvas: offscreen }, [offscreen]);
