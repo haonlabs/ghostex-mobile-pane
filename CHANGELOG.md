@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.9.10] - {PR_MERGE_DATE}
+
+- The stage behind the device gets the same frosted-glass treatment as the header, menus and status strip, so the whole view is one translucent surface instead of a near-black area around the device. The device frame and screen are unchanged.
+
 ## [0.9.9] - {PR_MERGE_DATE}
 
 - The view background is transparent with frosted-glass panels (header, menus, Run panel and status strip use translucent surfaces with a blur), so the Ghostex theme and artwork behind the view show through instead of a flat fill. The light/dark palette still follows the system when the view is opaque, and the run log stays mostly opaque.

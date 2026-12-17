@@ -45,7 +45,7 @@
     #runToggle .label { display: none; }
     #deviceSwitch .kind { display: none; }
   }
-  #stage { flex: 1; min-height: 0; display: grid; place-items: center; container-type: size; }
+  #stage { flex: 1; min-height: 0; display: grid; place-items: center; container-type: size; background: var(--glass); backdrop-filter: blur(16px); }
   /* Device frame. Our own for every device: the streams carry only the screen (headless emulator,
      simulator framebuffer), never an emulator skin. .device is fitted into the stage with container
      units; its aspect ratio (--ar), bezel and radii come from layoutDevice(). */
