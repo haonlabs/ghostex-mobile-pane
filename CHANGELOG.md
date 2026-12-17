@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.9.9] - {PR_MERGE_DATE}
+
+- The view background is transparent with frosted-glass panels (header, menus, Run panel and status strip use translucent surfaces with a blur), so the Ghostex theme and artwork behind the view show through instead of a flat fill. The light/dark palette still follows the system when the view is opaque, and the run log stays mostly opaque.
+
 ## [0.9.8] - {PR_MERGE_DATE}
 
 - Device switcher: each running emulator or Simulator now has its own **Stop** button on its row in **Running**, so stopping no longer means hunting for it under **Start a device**. **Start a device** lists only devices that can be started; physical phones never show Stop.
