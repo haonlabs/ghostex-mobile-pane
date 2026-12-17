@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.9.11] - {PR_MERGE_DATE}
+
+- Dark surfaces (stage, header, status strip and Run panel) are now solid colors measured from the current Ghostex dark slate theme, so the view blends with the host window instead of showing as a dark neutral box; they do not follow later Ghostex theme changes. The floating device and ⋯ menus keep their frosted blur over the device, and the light palette is unchanged.
+
 ## [0.9.10] - {PR_MERGE_DATE}
 
 - The stage behind the device gets the same frosted-glass treatment as the header, menus and status strip, so the whole view is one translucent surface instead of a near-black area around the device. The device frame and screen are unchanged.

@@ -5,11 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mobile Pane</title>
 <style>
-  /* Web extension views get no Ghostex theme (only script slots get ghostex.theme), so the body is
-     transparent and the host theme/artwork shows through; surfaces are translucent over the
-     prefers-color-scheme palette, which stays as the fallback when the host does not show through. */
+  /* Web extension views get no Ghostex theme (only script slots get ghostex.theme) and sit on an
+     opaque host surface, so dark surfaces are solid colors measured from the Ghostex window's
+     current dark slate theme (work area sampled next to this view); they do not follow host theme
+     changes. Light keeps the translucent prefers-color-scheme fallback below. */
   :root { color-scheme: light dark; --bg: #f4f4f5; --fg: #18181b; --muted: #71717a; --bar: #ffffff; --line: #e4e4e7; --bad: #b91c1c; --focus: #2563eb; --good: #16a34a; --glass: color-mix(in srgb, var(--bar) 62%, transparent); --glass-strong: color-mix(in srgb, var(--bar) 84%, transparent); --field: color-mix(in srgb, var(--bg) 62%, transparent); }
-  @media (prefers-color-scheme: dark) { :root { --bg: #0e0e10; --fg: #f4f4f5; --muted: #a1a1aa; --bar: #18181b; --line: #27272a; --bad: #f87171; --focus: #60a5fa; --good: #4ade80; } }
+  @media (prefers-color-scheme: dark) { :root { --bg: #1e2531; --fg: #f4f4f5; --muted: #a2b1c5; --bar: #1e2734; --line: #2c3441; --bad: #f87171; --focus: #60a5fa; --good: #4ade80; --glass: var(--bar); --field: color-mix(in srgb, var(--fg) 8%, var(--bar)); } }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; background: transparent; }
   body { display: flex; flex-direction: column; background: transparent; color: var(--fg); font: 13px/1.4 system-ui, sans-serif; }
@@ -163,6 +164,13 @@
     #runBar .btn .label { display: none; }
     #runBar .btn:not(.icon) { width: 28px; padding: 0; justify-content: center; }
     #runBar .meta { display: none; }
+  }
+  /* 0.9.11 · dark surfaces are solid in the measured host colors (--glass is var(--bar) above);
+     only the floating menus/panels over the device keep their backdrop blur. */
+  @media (prefers-color-scheme: dark) {
+    html, body { background: var(--bg); }
+    header, #stage, #statusStrip, #runPanel { backdrop-filter: none; }
+    #stage { background: var(--bg); }
   }
 </style>
 </head>
