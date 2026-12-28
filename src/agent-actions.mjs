@@ -156,7 +156,7 @@ export async function tap(args, dataDir) {
 }
 
 export async function swipe(args, dataDir) {
-  const { device, x1, y1, x2, y2, ms = 300 } = args;
+  let { device, x1, y1, x2, y2, ms = 300 } = args;
   const t = await target(device);
   [x1, y1, x2, y2].forEach((v, i) => unit(v, ["x1", "y1", "x2", "y2"][i]));
   ms = Math.min(Math.max(Number(ms) || 300, 50), 5000);

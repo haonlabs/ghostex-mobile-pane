@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.9.12] - {PR_MERGE_DATE}
+
+- The agent `swipe` crash from assigning to a `const` (patched only in the installed copy) is now fixed in `src/` too, so reinstalling does not bring it back. Note: on Ghostex 14.3.0 the view only starts its server in Classic; in Ghostex Flow the server never starts (Ghostex bug, not this extension).
+
 ## [0.9.11] - {PR_MERGE_DATE}
 
 - Dark surfaces (stage, header, status strip and Run panel) are now solid colors measured from the current Ghostex dark slate theme, so the view blends with the host window instead of showing as a dark neutral box; they do not follow later Ghostex theme changes. The floating device and ⋯ menus keep their frosted blur over the device, and the light palette is unchanged.
