@@ -1366,7 +1366,7 @@ if (embedKey) {
   setStatus("Connecting…");
 } else {
   if (slotKeys.length === 2) mountSlots(slotKeys);
-  initRun({ getTarget: runTarget });
+  initRun({ getTarget: runTarget, getPanePath: () => projectPath });
 }
 if (!slotKeys.length) loadTargets().catch((e) => setStatus(e.message, true));
 initLocks().catch(() => {});

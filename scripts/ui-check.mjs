@@ -18,6 +18,10 @@ const state = {
   runStates: [],
   runStarts: [],
   requests: [],
+  pinned: null,
+  flutterInstalled: true,
+  installJob: null,
+  installLines: [],
 };
 const readBody = (req) => new Promise((resolve, reject) => {
   const chunks = [];
@@ -43,7 +47,7 @@ const server = createServer(async (req, res) => {
   if (url.pathname === "/settings") return json(res, { shutdownIdle: false });
   if (url.pathname === "/run/projects") return json(res, { recents: [], suggested: state.project, current: true });
   if (url.pathname === "/run/variants") return json(res, {
-    project: { path: state.project, name: "MockApp", type: "flutter", flutterSdk: { pinned: null, installed: true } },
+    project: { path: state.project, name: "MockApp", type: "flutter", flutterSdk: { pinned: state.pinned, installed: state.flutterInstalled } },
     variants: { flavors: [], modes: ["debug"], targets: [], presets: [] },
   });
   if (url.pathname === "/run/start") {
@@ -53,11 +57,21 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname === "/run/state") {
     const serial = url.searchParams.get("serial");
+    const since = Number(url.searchParams.get("since")) || 0;
     if (serial) state.runStates.push(serial);
-    const job = serial && state.runStarts.some((start) => start.serial === serial)
+    if (!serial) {
+      return json(res, { job: state.installJob, lines: state.installLines.filter((line) => line.seq > since) });
+    }
+    const job = state.runStarts.some((start) => start.serial === serial)
       ? { id: 1, serial, phase: "running", kind: "flutter", canReload: true }
       : null;
     return json(res, { job, lines: [] });
+  }
+  if (url.pathname === "/run/install-flutter") {
+    await readBody(req);
+    state.installJob = { id: 99, serial: null, phase: "running", kind: "install", canReload: false };
+    state.installLines = [{ seq: 1, text: "Installing Flutter 3.24.0…", stream: "info" }];
+    return json(res, { ok: true, job: state.installJob });
   }
   if (url.pathname.startsWith("/run/")) return json(res, {});
   if (url.pathname === "/viewer-worker.js") {
@@ -208,6 +222,7 @@ try {
   await waitFor(`true`);
   for (let i = 0; i < 40 && !state.runStarts.length; i++) await sleep(100);
   assert.equal(state.runStarts.at(-1)?.serial, "PHONE2");
+  assert.equal(state.runStarts.at(-1)?.panePath, "/mock/project");
   const beforeReload = state.requests.filter((path) => path.includes("embed=android%3APHONE1") || path.includes("embed=android%3APHONE2")).length;
   await evaluate(`document.getElementById("refresh").click()`);
   await sleep(1500);
@@ -293,6 +308,25 @@ try {
   await evaluate(`document.getElementById("deviceSwitch").click()`);
   await waitFor(`document.getElementById("devicesPanel").matches(":popover-open")`);
   await shot("w33-foreign-wifi-hidden");
+
+  // 6. Flutter install polls and finishes with no device selected.
+  state.devices = [];
+  state.locks = {};
+  state.pinned = "3.24.0";
+  state.flutterInstalled = false;
+  state.installJob = null;
+  state.installLines = [];
+  await open();
+  await evaluate(`document.getElementById("runToggle").click()`);
+  await waitFor(`!document.getElementById("runInstallRow").hidden`);
+  await evaluate(`document.getElementById("runInstall").click()`);
+  await waitFor(`document.getElementById("runLog").textContent.includes("Installing Flutter")`);
+  assert.equal(await evaluate(`document.getElementById("runInstall").disabled`), true);
+  state.flutterInstalled = true;
+  state.installJob = { ...state.installJob, phase: "stopped" };
+  state.installLines = [...state.installLines, { seq: 2, text: "Flutter 3.24.0 installed.", stream: "info" }];
+  await waitFor(`document.getElementById("runLog").textContent.includes("Flutter 3.24.0 installed.")`);
+  await waitFor(`document.getElementById("runInstallRow").hidden`);
   console.log("ui-check: ok");
 } finally {
   ws?.close();

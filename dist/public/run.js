@@ -60,7 +60,7 @@ function waitForBridge() {
 
 const readContextPath = (ctx) => text(ctx?.project?.path).trim() || null;
 
-export function initRun({ getTarget }) {
+export function initRun({ getTarget, getPanePath }) {
   const $ = (id) => document.getElementById(id);
   const panel = $("runPanel");
   const toggle = $("runToggle");
@@ -529,17 +529,6 @@ export function initRun({ getTarget }) {
   async function poll() {
     if (pollInFlight) return;
     const serial = selectedSerial();
-    if (!serial) {
-      if (viewSerial !== null) {
-        viewSerial = null;
-        since = 0;
-        lastJobId = null;
-        job = null;
-        clearLogView();
-        renderControls();
-      }
-      return;
-    }
     if (serial !== viewSerial) {
       viewSerial = serial;
       since = 0;
@@ -550,8 +539,19 @@ export function initRun({ getTarget }) {
     }
     pollInFlight = true;
     try {
-      let state = await getJson(`/run/state?serial=${encodeURIComponent(serial)}&since=${since}`);
+      const statePath = (after) => serial
+        ? `/run/state?serial=${encodeURIComponent(serial)}&since=${after}`
+        : `/run/state?since=${after}`;
+      let state = await getJson(statePath(since));
       if (selectedSerial() !== serial) return;
+      // Without a device the only job worth showing is a Flutter install, which has no serial.
+      if (!serial && state.job?.kind !== "install") {
+        if (job) {
+          job = null;
+          renderControls();
+        }
+        return;
+      }
       const id = state.job?.id ?? null;
       if (id !== lastJobId) {
         lastJobId = id;
@@ -559,7 +559,7 @@ export function initRun({ getTarget }) {
           // A new job: show its log from the start, not just what arrived after this poll.
           clearLogView();
           since = 0;
-          state = await getJson(`/run/state?serial=${encodeURIComponent(serial)}&since=0`);
+          state = await getJson(statePath(0));
           if (selectedSerial() !== serial) return;
         }
       }
@@ -682,9 +682,11 @@ export function initRun({ getTarget }) {
     clearError();
     runButton.disabled = true;
     try {
+      const panePath = getPanePath?.() ?? contextPath;
       const body = {
         path: project.path,
         serial: target.id,
+        ...(panePath ? { panePath } : {}),
         ...(project.type === "gradle" ? { gradle: gradleSelection() } : { flutter: flutterSelection() }),
       };
       const data = await postJson("/run/start", body);
