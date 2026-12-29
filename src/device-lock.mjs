@@ -46,6 +46,9 @@ async function waiting(dataDir, device) {
 
 const fresh = (lock, stale = STALE_MS) => lock && Date.now() - lock.used < stale;
 
+// The session counts too: an agent that `cd`s out of its repository must not wait on its own lock.
+const mine = (lock, owner) => lock?.project.id === owner.id || (!!owner.session && lock?.session === owner.session);
+
 /** Creates the lock file complete or not at all: write a temp file, then hard-link it into place (fails if it exists). */
 async function create(dataDir, device, owner, since) {
   await mkdir(dirOf(dataDir), { recursive: true });
@@ -78,12 +81,15 @@ export async function acquire(dataDir, device, owner, opts = {}) {
 }
 
 async function take(dataDir, device, owner, marker, { wait = WAIT_S, onWait, cancelled, stale = STALE_MS, poll = POLL_MS }) {
-  const deadline = Date.now() + Number(wait) * 1000;
+  // NaN would never reach the deadline.
+  if (!(Number(wait) >= 0)) throw new Error("wait must be a number of seconds, 0 or more");
+  const limit = Math.min(Number(wait), WAIT_S);
+  const deadline = Date.now() + limit * 1000;
   let seen = null;
   for (;;) {
     const lock = await read(dataDir, device);
-    if (lock && fresh(lock, stale) && lock.project.id === owner.id) {
-      // Same project: refresh the clock (temp file + rename, so a reader never sees half a file).
+    if (fresh(lock, stale) && mine(lock, owner)) {
+      // Same project or session: refresh the clock (temp file + rename, so a reader never sees half a file).
       const tmp = `${fileOf(dataDir, device)}.${process.pid}.t`;
       await writeFile(tmp, JSON.stringify({ ...lock, session: owner.session ?? lock.session, used: Date.now() }));
       await rename(tmp, fileOf(dataDir, device));
@@ -96,7 +102,7 @@ async function take(dataDir, device, owner, marker, { wait = WAIT_S, onWait, can
       continue; // lost the race: read who won
     }
     if (cancelled?.()) return false;
-    if (Date.now() >= deadline) throw new Error(`device ${device} is busy: in use by project ${lock.project.name} since ${lock.since}`);
+    if (Date.now() >= deadline) throw new Error(`device ${device} is busy: in use by project ${lock.project.name} since ${lock.since} (waited ${limit} s; this call is from ${owner.name})`);
     await writeFile(marker, ""); // "someone waits": the owner's release keeps the device running
     if (seen !== lock.project.id) onWait?.(lock), (seen = lock.project.id);
     await sleep(Math.min(poll, Math.max(deadline - Date.now(), 0)));
@@ -113,7 +119,7 @@ export async function release(dataDir, owner, device, shutdown) {
   const freed = [];
   for (const name of names.filter((n) => n.endsWith(".json"))) {
     const lock = JSON.parse(await readFile(join(dirOf(dataDir), name), "utf8").catch(() => "null"));
-    if (lock?.project.id !== owner.id) continue;
+    if (!mine(lock, owner)) continue;
     if (shutdown && !(await waiting(dataDir, lock.device))) await shutdown(lock.device).catch(() => {});
     if ((await unlink(join(dirOf(dataDir), name)).then(() => true, () => false))) freed.push(lock.device);
   }

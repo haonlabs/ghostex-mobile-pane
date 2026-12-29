@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Agent `tap`, `swipe`, `type`, `key`, `install` and `launch` no longer hang after a `cd` out of the project folder: the agent session keeps its own device lock. A device busy with another project now fails after 60 seconds by default (was 10 minutes; `wait` still raises it), and adb, `simctl` and serve-sim calls that stop answering fail with a timeout message.
+
 ## [0.9.12] - {PR_MERGE_DATE}
 
 - The agent `swipe` crash from assigning to a `const` (patched only in the installed copy) is now fixed in `src/` too, so reinstalling does not bring it back. Note: on Ghostex 14.3.0 the view only starts its server in Classic; in Ghostex Flow the server never starts (Ghostex bug, not this extension).

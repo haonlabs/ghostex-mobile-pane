@@ -29,9 +29,12 @@ export async function devices(_args, dataDir) {
   return all.map((d) => (locks[d.device] ? { ...d, lock: locks[d.device] } : d));
 }
 
-/** Actions that change the device take the lock first; another project's lock makes this wait (`wait` seconds, default 600). */
+// Below the 2 minute command timeout of agent shells, so the busy error reaches the agent.
+const AGENT_WAIT_S = 60;
+
+/** Actions that change the device take the lock first; another project's lock makes this wait (`wait` seconds, default 60). */
 async function hold(t, args, dataDir) {
-  await acquire(dataDir, t.device, await projectOf(), { wait: args.wait });
+  await acquire(dataDir, t.device, await projectOf(), { wait: args.wait ?? AGENT_WAIT_S });
 }
 
 /**
@@ -134,7 +137,7 @@ export async function screenshot({ device }, dataDir) {
   } else {
     const { adb: adbPath } = await androidSdk();
     // exec-out keeps the PNG bytes intact (shell would mangle line endings)
-    const r = await run("sh", ["-c", `"$0" -s "$1" exec-out screencap -p > "$2"`, adbPath, t.device, path], 30000);
+    const r = await run("sh", ["-c", `exec "$0" -s "$1" exec-out screencap -p > "$2"`, adbPath, t.device, path], 30000);
     if (!r.ok) throw new Error(r.stderr || "screencap failed");
   }
   return { device: t.device, platform: t.platform, path };
@@ -289,6 +292,6 @@ export const HELP = {
   key: "{device?, key}: home, back (Android), recents, enter, delete, … ",
   install: "{device?, path}: absolute path to an .apk (Android) or a built .app folder (iOS Simulator).",
   launch: "{device?, app}: package name (Android) or bundle id (iOS).",
-  release: "{device?} → {released: [device ids]}. Call it when you finish testing so other projects can use the device. An emulator or Simulator nobody else is waiting for is shut down (never a real phone). tap, swipe, type, key, install and launch lock the device for your project; another project's agent waits (up to `wait` seconds, default 600) until you release or stop acting for 3 minutes.",};
+  release: "{device?} → {released: [device ids]}. Call it when you finish testing so other projects can use the device. An emulator or Simulator nobody else is waiting for is shut down (never a real phone). tap, swipe, type, key, install and launch lock the device for your project; another project's agent waits (up to `wait` seconds, default 60, at most 600) until you release or stop acting for 3 minutes.",};
 
 export const ACTIONS = { devices, screenshot, tap, swipe, type, key, install, launch, ui, release };

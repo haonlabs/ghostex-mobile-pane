@@ -4,7 +4,7 @@ import { access, readFile, open as openFile } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
 import { connect } from "node:net";
 import { homedir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Protocol handling below must match this exact server build (scrcpy refuses other versions).
@@ -16,7 +16,7 @@ export const CONTROL_RESET_VIDEO = Buffer.from([17]); // ControlMessage.TYPE_RES
 export function run(cmd, args, timeout = 15000) {
   return new Promise((resolve) => {
     execFile(cmd, args, { timeout, maxBuffer: 16 << 20 }, (error, stdout, stderr) =>
-      resolve({ ok: !error, stdout: String(stdout).trim(), stderr: String(stderr).trim() }),
+      resolve({ ok: !error, stdout: String(stdout).trim(), stderr: error?.killed ? `${basename(cmd)} timed out after ${timeout / 1000} s` : String(stderr).trim() }),
     );
   });
 }
