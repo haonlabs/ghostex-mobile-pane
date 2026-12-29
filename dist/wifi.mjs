@@ -45,7 +45,7 @@ function browse(type) {
     const lines = (buf += d).split("\n");
     buf = lines.pop();
     for (const line of lines) {
-      // 23:12:53.096  Add        3  14 local.               _adb-tls-connect._tcp. adb-RR2X600937R-tQpy30
+      // 23:12:53.096  Add        3  14 local.               _adb-tls-connect._tcp. adb-SERIAL-A-xxxxxx
       const m = line.match(/^\S+\s+(Add|Rmv)\s+\d+\s+(\d+)\s+\S+\s+\S+\s+(.+?)\s*$/);
       if (!m) continue;
       const [, op, iface, name] = m;
@@ -161,7 +161,7 @@ async function connectPaired(guid) {
 export async function connectPhone({ name, address, code }) {
   try {
     if (code != null && !/^\d{6}$/.test(code)) throw new Error("The pairing code has 6 digits.");
-    if (address != null && !/^[\w.][\w.-]*:\d{1,5}$/.test(address)) throw new Error("Type the address as ip:port, such as 192.168.1.20:37123.");
+    if (address != null && !/^[\w.][\w.-]*:\d{1,5}$/.test(address)) throw new Error("Type the address as ip:port, such as 192.0.2.20:37123.");
     if (name != null) {
       const s = (await found()).find((x) => x.name === name && x.type === (code ? PAIRING : CONNECT));
       if (!s) throw new Error(`${name} is no longer on the network.`);

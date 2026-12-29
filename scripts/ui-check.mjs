@@ -242,17 +242,17 @@ try {
 
   // 2. Wi-Fi phone alias counts once; two own devices mount two distinct slots.
   state.devices = [
-    { serial: "192.168.1.5:5555", model: "Pixel A", state: "device" },
+    { serial: "192.0.2.5:5555", model: "Pixel A", state: "device" },
     { serial: "PHONE2", model: "Pixel B", state: "device" },
   ];
   state.locks = {
     ...lock("Mock", ["PHONE1"]),
-    ...lock("Mock", ["192.168.1.5:5555"]),
+    ...lock("Mock", ["192.0.2.5:5555"]),
     ...lock("Mock", ["PHONE2"]),
   };
   await open();
   await waitFor(`document.querySelectorAll("#stage iframe").length === 2`);
-  assert.deepEqual((await frameKeys()).sort(), ["android:192.168.1.5:5555", "android:PHONE2"]);
+  assert.deepEqual((await frameKeys()).sort(), ["android:192.0.2.5:5555", "android:PHONE2"]);
 
   // 3. Project holding one device shows that device, not the first ready one.
   state.devices = [
@@ -290,12 +290,12 @@ try {
 
   // 5. Foreign Wi-Fi lock is recognized through its alias.
   state.devices = [
-    { serial: "192.168.1.5:5555", model: "Pixel A", state: "device" },
+    { serial: "192.0.2.5:5555", model: "Pixel A", state: "device" },
     { serial: "PHONE2", model: "Pixel B", state: "device" },
   ];
   state.locks = {
     ...lock("Other", ["PHONE1"], false),
-    ...lock("Other", ["192.168.1.5:5555"], false),
+    ...lock("Other", ["192.0.2.5:5555"], false),
   };
   await open();
   await waitFor(`document.getElementById("switchName").textContent === "Pixel B"`);

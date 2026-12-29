@@ -26,7 +26,7 @@ emulators started from **Devices** stream raw frames over the emulator's gRPC (s
 | Measure latency | **Bench**: opens a test page on the device (Chrome on Android via `adb reverse`, Safari on iOS) and taps it 20 times; the status line shows input → screen p50/p95. On a fresh emulator, dismiss Chrome's first-run screens once. |
 | Connect a phone over Wi-Fi | **Devices** › Android phones over Wi-Fi, with Wireless debugging on in the phone's Developer options and both on the same Wi-Fi. **Pair with QR** shows the QR to scan from *Pair device with QR code*; **Pair with code** takes the 6-digit code of a phone showing *Pair device with pairing code* (or its IP address & port typed by hand). Paired phones get **Connect**; one connected from here reconnects by itself when it drops while it is still on the network. **Restart adb** at the bottom of **Devices** is always there for Android devices that go missing; it asks to confirm when a restart would disconnect a device or an active Run. If pairing or connecting says *No route to host*, turn on System Settings › Privacy & Security › Local Network for Ghostex and for Android Studio: adb runs with the permission of whichever app started it. |
 | Start / stop an emulator or simulator | **Devices** in the toolbar. Emulators run without a window (`-no-window`) and keep running after the view closes; stop them from the same list. Their output goes to `$GHOSTEX_EXTENSION_DATA_DIR/emulator-<avd>.log`. |
-| Run a project | **Run** in the toolbar › pick project folder › flavor or `.vscode/launch.json` preset › **Run**. Hot reload / restart for Flutter debug, **Stop**, automatic Java / fvm resolution, and installing missing pinned Flutter SDKs. |
+| Run a project | **Run** in the toolbar › pick project folder › flavor or `.vscode/launch.json` preset › **Run**. Hot reload / restart for Flutter debug, **Stop**, automatic Java / fvm resolution, and installing missing pinned Flutter SDKs. Android phones and emulators only; Run cannot target an iOS Simulator yet. |
 
 ## Two devices and taking turns
 
@@ -36,7 +36,8 @@ Run panel lock it for their project:
 
 - A project can hold up to two devices. A third is refused.
 - Physical phones can be shared out: while one project holds a phone, another project can use a
-  different phone. The same phone over USB and Wi-Fi counts as one.
+  different phone. The same phone over USB and Wi-Fi, or listed both by IP address and by its
+  mDNS name, counts as one device and is shown once.
 - Emulators and Simulators take turns: while a project holds one, other projects wait whatever
   device they ask for, and one cannot be taken while another project holds any device.
 - A busy device makes an agent wait 60 seconds (`"wait"` raises it, up to 600) and Run up to

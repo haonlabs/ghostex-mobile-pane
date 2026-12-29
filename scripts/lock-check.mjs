@@ -53,10 +53,10 @@ await assert.rejects(acquire(dir, "emulator-5554", B, { ...fast, wait: 0.1 }), /
 assert.equal(await acquire(dir, "emulator-5554", B, { ...fast, cancelled: () => true }), false);
 
 // an emulator lock blocks another project even on a physical phone; two physical phones can be shared
-await assert.rejects(acquire(dir, "192.168.1.20:37123", B, { ...fast, wait: 0.1 }), /^Error: device 192\.168\.1\.20:37123 is busy: in use by project a since \d{4}-/);
+await assert.rejects(acquire(dir, "192.0.2.20:37123", B, { ...fast, wait: 0.1 }), /^Error: device 192\.0\.2\.20:37123 is busy: in use by project a since \d{4}-/);
 await release(dir, A);
-assert.equal(await acquire(dir, "192.168.1.10:37123", A, fast), true);
-assert.equal(await acquire(dir, "192.168.1.20:37123", B, fast), true);
+assert.equal(await acquire(dir, "192.0.2.10:37123", A, fast), true);
+assert.equal(await acquire(dir, "192.0.2.20:37123", B, fast), true);
 
 // ---- shutdown when a project is done (the real stop calls are stubbed) ----------------------------
 const down = [];
@@ -87,7 +87,7 @@ assert.deepEqual(down.splice(0), ["emulator-5554"]);
 
 // a real phone is released like any device; the stub sees the id and decides (idle-shutdown.mjs ignores it)
 const { shutdownDevice } = await import("../src/idle-shutdown.mjs");
-for (const id of ["192.168.1.20:37123", "adb-R5CT123-abc._adb-tls-connect._tcp", "R5CT123ABC"]) assert.equal(await shutdownDevice(id), undefined);
+for (const id of ["192.0.2.20:37123", "adb-SERIAL-C-abc._adb-tls-connect._tcp", "SERIAL-C"]) assert.equal(await shutdownDevice(id), undefined);
 
 // a stale lock: the sweep shuts the device down once and clears the lock
 assert.equal(await acquire(dir, "emulator-5556", A, fast), true);
@@ -111,7 +111,7 @@ assert.equal((await readdir(join(dir, "locks"))).includes("emulator-5556.json"),
 await unlink(join(dir, "locks", "emulator-5556.wait.1.x"));
 
 // ---- turn-taking rules, 2-device cap, races, heartbeat, sweep exemption, legacy locks ------------
-const PH1 = "192.168.1.10:37123", PH2 = "192.168.1.20:37123", PH3 = "R5CT123ABC";
+const PH1 = "192.0.2.10:37123", PH2 = "192.0.2.20:37123", PH3 = "SERIAL-C";
 const EMU1 = "emulator-5554", EMU2 = "emulator-5556", EMU3 = "emulator-5558";
 const SIM1 = "11111111-2222-3333-4444-555555555555";
 const C = { id: "/repo/c", name: "c" };
@@ -124,9 +124,9 @@ assert.equal(await acquire(dir, PH2, B, { ...fast, wait: 0 }), true);
 assert.deepEqual(Object.keys(await holders(dir)).sort(), [PH1, PH2]);
 await release(dir, B);
 
-await assert.rejects(acquire(dir, PH1, B, { ...fast, wait: 0 }), /device 192\.168\.1\.10:37123 is busy: in use by project a since \d{4}-/);
-await assert.rejects(acquire(dir, EMU1, B, { ...fast, wait: 0 }), /device emulator-5554 is busy: in use by project a since \d{4}-.*holding 192\.168\.1\.10:37123/);
-await assert.rejects(acquire(dir, SIM1, B, { ...fast, wait: 0 }), /device 11111111-2222-3333-4444-555555555555 is busy: in use by project a since \d{4}-.*holding 192\.168\.1\.10:37123/);
+await assert.rejects(acquire(dir, PH1, B, { ...fast, wait: 0 }), /device 192\.0\.2\.10:37123 is busy: in use by project a since \d{4}-/);
+await assert.rejects(acquire(dir, EMU1, B, { ...fast, wait: 0 }), /device emulator-5554 is busy: in use by project a since \d{4}-.*holding 192\.0\.2\.10:37123/);
+await assert.rejects(acquire(dir, SIM1, B, { ...fast, wait: 0 }), /device 11111111-2222-3333-4444-555555555555 is busy: in use by project a since \d{4}-.*holding 192\.0\.2\.10:37123/);
 
 // Waiting on an emulator while another project holds a phone succeeds as soon as the phone is released
 const waitEmu = acquire(dir, EMU1, B, fast);
@@ -161,9 +161,9 @@ assert.equal(await acquire(dir, EMU1, A, { ...fast, wait: 0 }), true);
 assert.equal(await acquire(dir, PH1, A, { ...fast, wait: 0 }), true);
 assert.equal(await acquire(dir, EMU1, A2, { ...fast, wait: 0 }), true);
 const tCap = Date.now();
-await assert.rejects(acquire(dir, PH2, A, { ...fast, wait: 10 }), /^Error: this project already holds 2 devices: 192\.168\.1\.10:37123, emulator-5554; release one first$/);
+await assert.rejects(acquire(dir, PH2, A, { ...fast, wait: 10 }), /^Error: this project already holds 2 devices: 192\.0\.2\.10:37123, emulator-5554; release one first$/);
 assert.ok(Date.now() - tCap < 500, "3rd device rejection must not wait");
-await assert.rejects(acquire(dir, EMU2, A2, { ...fast, wait: 10 }), /^Error: this project already holds 2 devices: 192\.168\.1\.10:37123, emulator-5554; release one first$/);
+await assert.rejects(acquire(dir, EMU2, A2, { ...fast, wait: 10 }), /^Error: this project already holds 2 devices: 192\.0\.2\.10:37123, emulator-5554; release one first$/);
 await release(dir, A, PH1);
 assert.equal(await acquire(dir, PH2, A, { ...fast, wait: 0 }), true);
 await clear();

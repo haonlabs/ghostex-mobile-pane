@@ -22,8 +22,8 @@ await mkdir(tools, { recursive: true });
 await mkdir(stateDir, { recursive: true });
 await mkdir(dataDir, { recursive: true });
 
-const IP = "192.168.100.137:44017";
-const MDNS = "adb-RR8T90839EL-x._adb-tls-connect._tcp";
+const IP = "192.0.2.137:44017";
+const MDNS = "adb-SERIAL-A-x._adb-tls-connect._tcp";
 const adbScript = `#!/usr/bin/env node
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -34,9 +34,9 @@ const serialAt = args[0] === "-s" ? args[1] : "";
 const rest = args[0] === "-s" ? args.slice(2) : args;
 const joined = rest.join(" ");
 if (joined === "devices -l") {
-  process.stdout.write("List of devices attached\\n${IP} device product:a23 model:SM_A235F device:a23\\n${MDNS} device product:a23 model:SM_A235F device:a23\\nRR2X600937R device product:x model:SM_X306B device:x\\n");
+  process.stdout.write("List of devices attached\\n${IP} device product:a23 model:SM_A235F device:a23\\n${MDNS} device product:a23 model:SM_A235F device:a23\\nSERIAL-B device product:x model:SM_X306B device:x\\n");
 } else if (joined === "shell getprop ro.serialno") {
-  const ids = { "${IP}": "RR8T90839EL", "${MDNS}": "RR8T90839EL" };
+  const ids = { "${IP}": "SERIAL-A", "${MDNS}": "SERIAL-A" };
   process.stdout.write((ids[serialAt] ?? serialAt) + "\\n");
 } else if (joined.startsWith("shell md5sum")) {
   process.stdout.write("00000000000000000000000000000000  /data/local/tmp/mobile-pane-scrcpy-5.0.1.jar\\n");

@@ -49,8 +49,8 @@ if (args[0] === "devices") {
   }
   const missTablet = process.env.FAKE_ADB_MISS_USB === "2" && starts() === 2;
   process.stdout.write("List of devices attached\\n");
-  if (!missTablet) process.stdout.write("RR2X600937R\\tdevice usb:1-2 product:x model:SM_X306B device:x transport_id:1\\n");
-  process.stdout.write("adb-RR8T90839EL-abc._adb-tls-connect._tcp\\tdevice product:y model:SM_A235F device:y transport_id:2\\n");
+  if (!missTablet) process.stdout.write("SERIAL-A\\tdevice usb:1-2 product:x model:SM_X306B device:x transport_id:1\\n");
+  process.stdout.write("adb-SERIAL-B-abc._adb-tls-connect._tcp\\tdevice product:y model:SM_A235F device:y transport_id:2\\n");
   process.exit(0);
 }
 if (args[0] === "mdns") process.exit(0);
@@ -102,15 +102,15 @@ const restarting = restartAdb();
 const polls = [listDevices(), listDevices(), run(adb, ["devices", "-l"]), listDevices()];
 await restarting;
 const polled = await Promise.all(polls);
-assert.ok(polled.slice(0, 2).every((devices) => devices.some((d) => d.serial === "RR2X600937R")), "tablet back after restart");
-assert.ok(polled[2].ok && polled[2].stdout.includes("RR2X600937R"), "concurrent adb devices answered after restart");
+assert.ok(polled.slice(0, 2).every((devices) => devices.some((d) => d.serial === "SERIAL-A")), "tablet back after restart");
+assert.ok(polled[2].ok && polled[2].stdout.includes("SERIAL-A"), "concurrent adb devices answered after restart");
 let log = await events();
 const killAt = log.find((e) => e.what === "kill-server")?.t;
 const startAt = log.find((e) => e.what.startsWith("start-server ok"))?.t;
 assert.ok(killAt && startAt && startAt > killAt, "restart killed and started the server");
 assert.equal(log.some((e) => e.what === "devices auto-start-failed"), false, "no client raced the dying server");
 assert.equal(log.some((e) => e.t > killAt && e.t < startAt && e.what.startsWith("devices")), false, "no poller invoked adb during kill/start");
-assert.ok((await listDevices()).some((d) => d.serial === "RR2X600937R"), "tablet listed at the end");
+assert.ok((await listDevices()).some((d) => d.serial === "SERIAL-A"), "tablet listed at the end");
 
 // A first server that starts too early and misses the USB tablet is restarted once more.
 await reset(true);
@@ -119,12 +119,12 @@ await restartAdb();
 delete process.env.FAKE_ADB_MISS_USB;
 log = await events();
 assert.equal(log.filter((e) => e.what === "kill-server").length, 2, "missing USB tablet triggers one more cycle");
-assert.ok((await listDevices()).some((d) => d.serial === "RR2X600937R"), "tablet back after the second cycle");
+assert.ok((await listDevices()).some((d) => d.serial === "SERIAL-A"), "tablet back after the second cycle");
 
 // Restart with no server running at all still works.
 await reset(false);
 await restartAdb();
-assert.ok((await listDevices()).some((d) => d.serial === "RR2X600937R"), "tablet listed after cold restart");
+assert.ok((await listDevices()).some((d) => d.serial === "SERIAL-A"), "tablet listed after cold restart");
 
 await rm(dir, { recursive: true, force: true });
 console.log("adb-restart-check: ok");
