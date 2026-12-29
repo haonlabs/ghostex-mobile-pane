@@ -330,6 +330,8 @@ import { initRun } from "/run.js";
 const $ = (id) => document.getElementById(id);
 const stage = $("stage");
 const embedKey = new URLSearchParams(location.search).get("embed")?.trim() || null;
+let projectPath = null;
+let locks = {};
 let worker = null;
 let current = null; // { key, kind: "android" | "ios", id, label }
 let canvas = null;
@@ -338,6 +340,26 @@ let video = null; // { width, height, orientation } as displayed (upright); inpu
 function setStatus(text, bad = false) {
   $("status").textContent = text;
   $("status").className = bad ? "bad" : "";
+}
+
+async function initLocks() {
+  const deadline = Date.now() + 6000;
+  while (window.ghostex?.__bridgeVersion !== 1 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+  const bridge = window.ghostex?.__bridgeVersion === 1 ? window.ghostex : null;
+  const refresh = async () => {
+    const params = new URLSearchParams({ path: projectPath ?? "" });
+    const response = await fetch(`/locks?${params}`);
+    if (response.ok) locks = await response.json();
+  };
+  if (bridge?.context) {
+    projectPath = String((await bridge.context().catch(() => null))?.project?.path ?? "").trim() || null;
+    bridge.onContextChange?.((context) => {
+      projectPath = String(context?.project?.path ?? "").trim() || null;
+      refresh().catch(() => {});
+    });
+  }
+  await refresh();
+  setInterval(() => refresh().catch(() => {}), 1500);
 }
 // Piece 5: the single-line status strip shows the full message on hover.
 {
@@ -1264,6 +1286,7 @@ if (embedKey) {
   initRun({ getTarget: () => current });
 }
 if (!slotKeys.length) loadTargets().catch((e) => setStatus(e.message, true));
+initLocks().catch(() => {});
 </script>
 </body>
 </html>
