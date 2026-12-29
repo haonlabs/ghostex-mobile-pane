@@ -306,7 +306,7 @@ export async function ui({ device }, dataDir) {
 
 /** What an agent can ask for; returned by the `help` message. */
 export const HELP = {
-  devices: "List devices: [{device, platform, name, state, lock?}]; lock = the project using it. Pass `device` (id or part of the name) to the others when more than one is ready.",
+  devices: "List devices: [{device, platform, name, state, lock?}]; lock = {project, since, mine}. `device` accepts an id or part of a name. Without it, actions use your project's one held ready device, else the only ready unheld device; if there is no unheld device and only one is ready, write actions wait for it. Pass `device` when your project holds multiple devices, multiple unheld devices are ready, or several ready devices are all held by other projects.",
   screenshot: "{device?} → {path} of a PNG you can read.",
   ui: "{device?} → visible elements with text: [{role, text, x, y, w, h}], x/y = center, 0..1.",
   tap: "{device?, x, y} with x, y from 0 to 1 (e.g. an element's center from ui).",
@@ -315,6 +315,6 @@ export const HELP = {
   key: "{device?, key}: home, back (Android), recents, enter, delete, … ",
   install: "{device?, path}: absolute path to an .apk (Android) or a built .app folder (iOS Simulator).",
   launch: "{device?, app}: package name (Android) or bundle id (iOS).",
-  release: "{device?} → {released: [device ids]}. Call it when you finish testing so other projects can use the device. An emulator or Simulator nobody else is waiting for is shut down (never a real phone). tap, swipe, type, key, install and launch lock the device for your project; another project's agent waits (up to `wait` seconds, default 60, at most 600) until you release or stop acting for 3 minutes.",};
+  release: "{device?} → {released: [device ids]}. Call it when you finish testing so other projects can use the device. An emulator or Simulator nobody else is waiting for is shut down (never a real phone). `tap`, `swipe`, `type`, `key`, `install` and `launch` lock the device for your git project; agents of that project share the lock and a project can hold up to two devices. Different projects can hold physical devices at once; an emulator or Simulator cannot be held alongside another project's lock. Another project's agent waits (up to `wait` seconds, default 60, max 600) for a requested device; locks expire after 3 minutes without an action.",};
 
 export const ACTIONS = { devices, screenshot, tap, swipe, type, key, install, launch, ui, release };
