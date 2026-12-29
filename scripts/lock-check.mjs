@@ -39,7 +39,10 @@ await assert.rejects(acquire(dir, "emulator-5554", B, { ...fast, wait: 0.1 }), /
 // a cancelled wait gives up quietly
 assert.equal(await acquire(dir, "emulator-5554", B, { ...fast, cancelled: () => true }), false);
 
-// two different devices do not interfere
+// an emulator lock blocks another project even on a physical phone; two physical phones can be shared
+await assert.rejects(acquire(dir, "192.168.1.20:37123", B, { ...fast, wait: 0.1 }), /^Error: device 192\.168\.1\.20:37123 is busy: in use by project a since \d{4}-/);
+await release(dir, A);
+assert.equal(await acquire(dir, "192.168.1.10:37123", A, fast), true);
 assert.equal(await acquire(dir, "192.168.1.20:37123", B, fast), true);
 
 // ---- shutdown when a project is done (the real stop calls are stubbed) ----------------------------

@@ -2,17 +2,23 @@
 // over another project's test session. The lock is a JSON file in the data dir; agents of the same
 // project share it, other projects wait. It frees itself after STALE_MS without an action from the owner.
 import { execFile } from "node:child_process";
-import { link, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, readdir, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 export const STALE_MS = 3 * 60 * 1000;
 export const WAIT_S = 10 * 60;
 const POLL_MS = 2000;
 const WAITER_FRESH_MS = 15000; // a waiter touches its marker every poll; a crashed one stops counting after this
+const GATE_STALE_MS = 5000;
+const MAX_DEVICES = 2;
 
 const dirOf = (dataDir) => join(dataDir, "locks");
 const fileOf = (dataDir, device) => join(dirOf(dataDir), `${String(device).replace(/[^\w.-]/g, "_")}.json`);
+const gateOf = (dataDir) => join(dirOf(dataDir), ".gate");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const isPhysical = (id) => !/^emulator-\d+$/.test(id) && !/^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i.test(id);
+const SWEEPER = { id: "(idle sweep)", name: "idle sweep" };
+const isSweeper = (o) => o?.id === SWEEPER.id;
 
 /**
  * Who is calling: the git repository of `dir`, so every checkout and worktree of one repository counts as one project
@@ -26,11 +32,63 @@ export async function projectOf(dir = process.cwd(), { session = process.env.GHO
   return { id: root, name: basename(root), inGit, ...(session ? { session } : {}) };
 }
 
-async function read(dataDir, device) {
+async function readJson(path) {
   try {
-    return JSON.parse(await readFile(fileOf(dataDir, device), "utf8"));
+    return JSON.parse(await readFile(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+async function allFresh(dataDir, stale) {
+  const out = [];
+  for (const name of await readdir(dirOf(dataDir)).catch(() => [])) {
+    if (!name.endsWith(".json")) continue;
+    const lock = await readJson(join(dirOf(dataDir), name));
+    if (lock?.device && fresh(lock, stale)) out.push(lock);
+  }
+  return out.sort((a, b) => a.device.localeCompare(b.device));
+}
+
+// ponytail: reclaiming a 5 s stale .gate with rmdir can race if a holder stalls >5 s; fine for <10 ms file ops.
+async function withGate(dataDir, fn) {
+  await mkdir(dirOf(dataDir), { recursive: true });
+  const gate = gateOf(dataDir);
+  for (;;) {
+    try {
+      await mkdir(gate);
+      break;
+    } catch (e) {
+      if (e.code === "ENOENT") {
+        await mkdir(dirOf(dataDir), { recursive: true });
+        continue;
+      }
+      if (e.code !== "EEXIST") throw e;
+      const st = await stat(gate).catch(() => null);
+      if (!st) continue;
+      if (Date.now() - st.mtimeMs >= GATE_STALE_MS) {
+        await rmdir(gate).catch(() => {});
+        continue;
+      }
+      await sleep(10);
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    await rmdir(gate).catch(() => {});
+  }
+}
+
+async function writeLock(dataDir, device, data) {
+  const path = fileOf(dataDir, device);
+  const tmp = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}`;
+  await writeFile(tmp, JSON.stringify(data));
+  try {
+    await rename(tmp, path);
   } catch (e) {
-    return e.code === "ENOENT" ? null : { project: { id: "?", name: "unknown" }, since: "", used: 0 }; // unreadable = stale
+    await unlink(tmp).catch(() => {});
+    throw e;
   }
 }
 
@@ -54,13 +112,13 @@ const mine = (lock, owner) =>
   lock?.project?.id === owner.id || (!(lock?.project?.inGit !== false && owner.inGit) && hasSession(lock, owner.session));
 
 /** Creates the lock file complete or not at all: write a temp file, then hard-link it into place (fails if it exists). */
-async function create(dataDir, device, owner, since) {
+async function create(dataDir, device, owner, since, used = Date.now()) {
   await mkdir(dirOf(dataDir), { recursive: true });
   const path = fileOf(dataDir, device);
   const tmp = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}`;
   const project = { id: owner.id, name: owner.name, ...(owner.inGit !== undefined ? { inGit: owner.inGit } : {}) };
   const sessions = owner.session ? [owner.session] : [];
-  await writeFile(tmp, JSON.stringify({ device, project, session: owner.session ?? null, sessions, since, used: Date.now() }));
+  await writeFile(tmp, JSON.stringify({ device, project, session: owner.session ?? null, sessions, since, used }));
   try {
     await link(tmp, path);
     return true;
@@ -93,23 +151,62 @@ async function take(dataDir, device, owner, marker, { wait = WAIT_S, onWait, can
   const deadline = Date.now() + limit * 1000;
   let seen = null;
   for (;;) {
-    const lock = await read(dataDir, device);
-    if (fresh(lock, stale) && mine(lock, owner)) {
-      // Same project or session: refresh the clock (temp file + rename, so a reader never sees half a file).
-      const tmp = `${fileOf(dataDir, device)}.${process.pid}.t`;
-      const sessions = [...new Set([...(lock.sessions ?? []), ...(lock.session ? [lock.session] : []), ...(owner.session ? [owner.session] : [])])];
-      await writeFile(tmp, JSON.stringify({ ...lock, session: owner.session ?? lock.session ?? null, sessions, used: Date.now() }));
-      await rename(tmp, fileOf(dataDir, device));
-      return true;
-    }
-    // ponytail: two callers seeing the same stale lock at the same instant can both take it over; fine for a 2 s poll.
-    if (lock && !fresh(lock, stale)) await unlink(fileOf(dataDir, device)).catch(() => {});
-    if (!lock || !fresh(lock, stale)) {
-      if (await create(dataDir, device, owner, new Date().toISOString())) return true;
-      continue; // lost the race: read who won
-    }
+    const attempt = await withGate(dataDir, async () => {
+      const locks = await allFresh(dataDir, stale);
+      const current = locks.find((l) => l.device === device);
+      const now = Date.now();
+
+      if (isSweeper(owner)) {
+        if (current && isSweeper(current.project)) {
+          await writeLock(dataDir, device, { ...current, used: now });
+          return { ok: true };
+        }
+        if (current) return { busy: current, caller: owner.name };
+        await unlink(fileOf(dataDir, device)).catch(() => {});
+        if (!(await create(dataDir, device, owner, new Date(now).toISOString(), now))) return { retry: true };
+        return { ok: true };
+      }
+
+      const holder =
+        !owner.inGit && !locks.some((l) => l.project.id === owner.id)
+          ? locks.find((l) => !isSweeper(l.project) && mine(l, owner) && l.project.inGit !== false) ??
+            locks.find((l) => !isSweeper(l.project) && mine(l, owner))
+          : null;
+      const effective = holder ? { ...holder.project, ...(owner.session ? { session: owner.session } : {}) } : owner;
+      const myLocks = locks.filter((l) => !isSweeper(l.project) && mine(l, effective));
+      const otherLocks = locks.filter((l) => !isSweeper(l.project) && !mine(l, effective));
+
+      if (current && !isSweeper(current.project) && mine(current, effective)) {
+        const sessions = [...new Set([...(current.sessions ?? []), ...(current.session ? [current.session] : []), ...(effective.session ? [effective.session] : [])])];
+        await writeLock(dataDir, device, { ...current, session: effective.session ?? current.session ?? null, sessions, used: now });
+        for (const other of myLocks) if (other.device !== device) await writeLock(dataDir, other.device, { ...other, used: now });
+        return { ok: true };
+      }
+      if (myLocks.length >= MAX_DEVICES) {
+        const held = myLocks.map((l) => l.device).join(", ");
+        return { error: `this project already holds ${myLocks.length} devices: ${held}; release one first` };
+      }
+      if (current) return { busy: current, caller: effective.name };
+      if (otherLocks.length && (!isPhysical(device) || otherLocks.some((l) => !isPhysical(l.device)))) {
+        const blocker = otherLocks.find((l) => !isPhysical(l.device)) ?? otherLocks[0];
+        return { busy: blocker, caller: effective.name };
+      }
+
+      await unlink(fileOf(dataDir, device)).catch(() => {});
+      if (!(await create(dataDir, device, effective, new Date(now).toISOString(), now))) return { retry: true };
+      for (const other of myLocks) await writeLock(dataDir, other.device, { ...other, used: now });
+      return { ok: true };
+    });
+
+    if (attempt.ok) return true;
+    if (attempt.retry) continue;
+    if (attempt.error) throw new Error(attempt.error);
     if (cancelled?.()) return false;
-    if (Date.now() >= deadline) throw new Error(`device ${device} is busy: in use by project ${lock.project.name} since ${lock.since} (waited ${limit} s; this call is from ${owner.name})`);
+    const { busy: lock, caller } = attempt;
+    if (Date.now() >= deadline) {
+      const detail = lock.device === device ? `waited ${limit} s` : `holding ${lock.device}; waited ${limit} s`;
+      throw new Error(`device ${device} is busy: in use by project ${lock.project.name} since ${lock.since} (${detail}; this call is from ${caller})`);
+    }
     await writeFile(marker, ""); // "someone waits": the owner's release keeps the device running
     if (seen !== lock.project.id) onWait?.(lock), (seen = lock.project.id);
     await sleep(Math.min(poll, Math.max(deadline - Date.now(), 0)));
@@ -125,10 +222,15 @@ export async function release(dataDir, owner, device, shutdown) {
   const names = device ? [basename(fileOf(dataDir, device))] : await readdir(dirOf(dataDir)).catch(() => []);
   const freed = [];
   for (const name of names.filter((n) => n.endsWith(".json"))) {
-    const lock = JSON.parse(await readFile(join(dirOf(dataDir), name), "utf8").catch(() => "null"));
+    const path = join(dirOf(dataDir), name);
+    const lock = await readJson(path);
     if (!mine(lock, owner)) continue;
     if (shutdown && !(await waiting(dataDir, lock.device))) await shutdown(lock.device).catch(() => {});
-    if ((await unlink(join(dirOf(dataDir), name)).then(() => true, () => false))) freed.push(lock.device);
+    const removed = await withGate(dataDir, async () => {
+      if (!mine(await readJson(path), owner)) return false;
+      return unlink(path).then(() => true, () => false);
+    });
+    if (removed) freed.push(lock.device);
   }
   return freed;
 }
@@ -137,13 +239,11 @@ export async function release(dataDir, owner, device, shutdown) {
 export async function holders(dataDir) {
   const out = {};
   for (const name of await readdir(dirOf(dataDir)).catch(() => [])) {
-    const lock = name.endsWith(".json") && JSON.parse(await readFile(join(dirOf(dataDir), name), "utf8").catch(() => "null"));
+    const lock = name.endsWith(".json") && (await readJson(join(dirOf(dataDir), name)));
     if (fresh(lock)) out[lock.device] = { project: lock.project.name, since: lock.since };
   }
   return out;
 }
-
-const SWEEPER = { id: "(idle sweep)", name: "idle sweep" };
 
 /**
  * Shuts down devices whose lock went stale (the owner never released). Takes each stale lock first, so a caller
@@ -151,7 +251,7 @@ const SWEEPER = { id: "(idle sweep)", name: "idle sweep" };
  */
 export async function sweep(dataDir, shutdown, skip = () => false) {
   for (const name of await readdir(dirOf(dataDir)).catch(() => [])) {
-    const lock = name.endsWith(".json") && JSON.parse(await readFile(join(dirOf(dataDir), name), "utf8").catch(() => "null"));
+    const lock = name.endsWith(".json") && (await readJson(join(dirOf(dataDir), name)));
     if (!lock?.device || fresh(lock) || skip(lock.device)) continue;
     if (await acquire(dataDir, lock.device, SWEEPER, { wait: 0 }).then(() => true, () => false)) await release(dataDir, SWEEPER, lock.device, shutdown);
   }
