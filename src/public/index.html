@@ -54,7 +54,7 @@ if (slotKeys.length === 2) document.documentElement.classList.add("slots");
   }
   #stage { flex: 1; min-height: 0; display: grid; place-items: center; container-type: size; background: var(--glass); backdrop-filter: blur(16px); }
   html.slots header { display: flex; flex: none; }
-  html.slots header > :not(#deviceSwitch), html.slots #statusStrip, html.slots #runPanel { display: none; }
+  html.slots header #keys { display: none; }
   html.slots #stage { grid-template-columns: repeat(2, minmax(0, 1fr)); place-items: stretch; gap: 1px; background: var(--line); }
   html.slots #stage iframe { width: 100%; height: 100%; min-width: 0; border: 0; background: var(--bg); }
   html.slots #stage iframe[aria-current="true"] { outline: 2px solid var(--focus); outline-offset: -2px; }
@@ -335,6 +335,15 @@ const stage = $("stage");
 const embedKey = new URLSearchParams(location.search).get("embed")?.trim() || null;
 let projectPath = null;
 let locks = {};
+let targetsByKey = new Map();
+let selectedSlotKey = null;
+let selectSlot = null;
+let slotsMessageBound = false;
+let dismissedSlots = new Set();
+try { dismissedSlots = new Set(JSON.parse(localStorage.getItem("mobile-pane.slotsClosed") || "[]")); } catch {}
+const saveDismissedSlots = () => {
+  try { localStorage.setItem("mobile-pane.slotsClosed", JSON.stringify([...dismissedSlots])); } catch {}
+};
 let worker = null;
 let current = null; // { key, kind: "android" | "ios", id, label }
 let canvas = null;
@@ -349,18 +358,17 @@ async function initLocks() {
   const deadline = Date.now() + 6000;
   while (window.ghostex?.__bridgeVersion !== 1 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
   const bridge = window.ghostex?.__bridgeVersion === 1 ? window.ghostex : null;
+  let lockSig = "";
   const refresh = async () => {
     const params = new URLSearchParams({ path: projectPath ?? "" });
     const response = await fetch(`/locks?${params}`);
-    if (response.ok) {
-      locks = await response.json();
-      if (current && lockForTarget(current)) {
-        const lock = lockForTarget(current);
-        stop();
-        setStatus(`Dipakai ${lock.project}`, true);
-      }
-      await showLockedDevices();
-    }
+    if (!response.ok) return;
+    const next = await response.json();
+    const sig = JSON.stringify([projectPath, next]);
+    if (sig === lockSig) return;
+    locks = next;
+    await reconcileLocks();
+    lockSig = sig;
   };
   if (bridge?.context) {
     projectPath = String((await bridge.context().catch(() => null))?.project?.path ?? "").trim() || null;
@@ -400,6 +408,41 @@ function lockForTarget(target) {
   if (!projectPath) return null;
   const lock = locks[target.id] ?? locks[target.key];
   return lock && !lock.mine ? lock : null;
+}
+
+function isMine(target) {
+  return Boolean(projectPath && (locks[target.id] ?? locks[target.key])?.mine);
+}
+
+function mineTargets(targets) {
+  const seen = new Set();
+  return targets.filter((target) => {
+    if (seen.has(target.key) || !isMine(target)) return false;
+    seen.add(target.key);
+    return true;
+  });
+}
+
+async function fetchTargets() {
+  const [devices, sims] = await Promise.all([fetch("/devices").then((r) => r.json()), fetch("/sims").then((r) => r.json())]);
+  const targets = toTargets(devices, sims);
+  targetsByKey = new Map(targets.map((target) => [target.key, target]));
+  return targets;
+}
+
+function targetForKey(key) {
+  if (!key) return null;
+  const known = targetsByKey.get(key);
+  if (known) return known;
+  const sep = key.indexOf(":");
+  const kind = sep > 0 ? key.slice(0, sep) : "android";
+  const id = sep > 0 ? key.slice(sep + 1) : key;
+  return { key, kind, id, short: id, label: id, ready: true };
+}
+
+function runTarget(key) {
+  if (slotKeys.length === 2) return targetForKey(key ?? selectedSlotKey);
+  return current;
 }
 
 /** The Running section of the switcher menu: click a ready row to show that device.
@@ -496,12 +539,15 @@ function setSlotSelected(selected) {
   $("embedCaption").setAttribute("aria-label", `${$("embedName").textContent}${selected ? ", selected device" : ""}`);
 }
 
+let loadSeq = 0;
 async function loadTargets(preferKey) {
+  const seq = ++loadSeq;
   if (embedKey) {
     const [devices, sims] = await Promise.all([
       embedKey.startsWith("android:") ? fetch("/devices").then((r) => r.json()) : [],
       embedKey.startsWith("ios:") ? fetch("/sims").then((r) => r.json()) : [],
     ]);
+    if (seq !== loadSeq) return;
     const target = toTargets(devices, sims).find((t) => t.key === embedKey);
     if (!target) {
       stop();
@@ -525,16 +571,35 @@ async function loadTargets(preferKey) {
     if (target.key !== current?.key || !worker) start(target);
     return;
   }
-  if (slotKeys.length === 2) return;
-  const [devices, sims] = await Promise.all([fetch("/devices").then((r) => r.json()), fetch("/sims").then((r) => r.json())]);
-  if (slotKeys.length === 2) return;
-  const targets = toTargets(devices, sims);
+  if (slotKeys.length === 2) {
+    const targets = await fetchTargets();
+    if (seq !== loadSeq || slotKeys.length !== 2) return;
+    await reconcileSlots(targets);
+    if (seq !== loadSeq || slotKeys.length !== 2) return;
+    const focusKey = preferKey && slotKeys.includes(preferKey) ? preferKey : null;
+    const reloadKeys = focusKey ? [focusKey] : slotKeys;
+    for (const frame of stage.querySelectorAll("iframe")) {
+      const frameKey = new URL(frame.src).searchParams.get("embed");
+      if (reloadKeys.includes(frameKey)) reloadSlot(frame);
+    }
+    if (focusKey) selectSlot?.(focusKey);
+    renderRunning(targets, focusKey ?? selectedSlotKey);
+    return;
+  }
+  const targets = await fetchTargets();
+  if (seq !== loadSeq || slotKeys.length === 2) return;
   const ready = targets.filter((t) => t.ready && !lockForTarget(t));
-  const pick = ready.find((t) => t.key === preferKey) ?? ready.find((t) => t.key === current?.key) ?? ready[0];
+  const pick = ready.find((t) => t.key === preferKey)
+    ?? ready.find((t) => isMine(t) && !dismissedSlots.has(t.key))
+    ?? ready.find(isMine)
+    ?? ready.find((t) => t.key === current?.key)
+    ?? ready[0];
   renderRunning(targets, pick?.key);
   if (!ready.length) {
     stop();
-    setStatus("No device running. Start one from the device menu, connect a phone over Wi-Fi there, or plug in a phone and refresh.");
+    const locked = targets.find((t) => t.ready && lockForTarget(t));
+    if (locked) setStatus(`Dipakai ${lockForTarget(locked).project}`, true);
+    else setStatus("No device running. Start one from the device menu, connect a phone over Wi-Fi there, or plug in a phone and refresh.");
     if (!$("devicesPanel").matches(":popover-open")) $("devicesPanel").showPopover();
     return;
   }
@@ -733,7 +798,9 @@ async function refreshPanel() {
   renderAdbRow();
   renderPanel(avds, sims);
   await renderWifi(wifi);
-  renderRunning(toTargets(devices, sims), current?.key);
+  const targets = toTargets(devices, sims);
+  targetsByKey = new Map(targets.map((target) => [target.key, target]));
+  renderRunning(targets, slotKeys.length === 2 ? selectedSlotKey : current?.key);
   let readyKey = null;
   if (waitingFor?.startsWith("avd:")) {
     const a = avds.find((x) => `avd:${x.name}` === waitingFor && x.state === "running");
@@ -1297,10 +1364,9 @@ if (embedKey) {
   document.addEventListener("focusin", () => parent.postMessage({ type: "mobile-pane-slot-focus", key: embedKey }, location.origin));
   document.addEventListener("pointerdown", () => parent.postMessage({ type: "mobile-pane-slot-focus", key: embedKey }, location.origin));
   setStatus("Connecting…");
-} else if (slotKeys.length === 2) {
-  mountSlots(slotKeys);
 } else {
-  initRun({ getTarget: () => current });
+  if (slotKeys.length === 2) mountSlots(slotKeys);
+  initRun({ getTarget: runTarget });
 }
 if (!slotKeys.length) loadTargets().catch((e) => setStatus(e.message, true));
 initLocks().catch(() => {});
@@ -1311,13 +1377,17 @@ function mountSlots(keys, remember = false) {
   $("switchDot").hidden = true;
   $("switchKind").hidden = true;
   $("deviceSwitch").title = "Switch or close a device slot";
+  setStatus("");
+  $("hud").textContent = "";
   if (remember) {
     try { localStorage.setItem("mobile-pane.slots", JSON.stringify(keys)); } catch {}
   }
   document.documentElement.classList.add("slots");
-  let selectedKey = slotKeys[0];
-  const selectSlot = (key) => {
-    selectedKey = key;
+  stage.replaceChildren();
+  selectedSlotKey = slotKeys[0];
+  selectSlot = (key) => {
+    if (!slotKeys.includes(key)) return;
+    selectedSlotKey = key;
     for (const frame of stage.querySelectorAll("iframe")) {
       const frameKey = new URL(frame.src).searchParams.get("embed");
       const selected = frameKey === key;
@@ -1327,20 +1397,36 @@ function mountSlots(keys, remember = false) {
     }
     window.dispatchEvent(new CustomEvent("mobile-pane-target-change", { detail: { key } }));
   };
-  window.addEventListener("message", ({ data, source, origin }) => {
-    if (origin === location.origin && data?.type === "mobile-pane-slot-focus" && slotKeys.includes(data.key)
-      && [...stage.querySelectorAll("iframe")].some((frame) => frame.contentWindow === source)) selectSlot(data.key);
-  });
+  if (!slotsMessageBound) {
+    slotsMessageBound = true;
+    window.addEventListener("message", ({ data, source, origin }) => {
+      if (origin === location.origin && data?.type === "mobile-pane-slot-focus" && slotKeys.includes(data.key)
+        && [...stage.querySelectorAll("iframe")].some((frame) => frame.contentWindow === source)) selectSlot?.(data.key);
+    });
+  }
   for (const key of slotKeys) {
     const frame = document.createElement("iframe");
     const params = new URLSearchParams({ embed: key });
     frame.title = `Device ${key.replace(/^(?:android|ios):/, "")}`;
     frame.src = `/?${params}`;
-    frame.addEventListener("focus", () => selectSlot(key));
-    frame.addEventListener("load", () => selectSlot(selectedKey));
+    frame.addEventListener("focus", () => selectSlot?.(key));
+    frame.addEventListener("load", () => selectSlot?.(selectedSlotKey));
     stage.append(frame);
   }
-  selectSlot(selectedKey);
+  selectSlot(selectedSlotKey);
+}
+
+function reloadSlot(frame) {
+  try { frame.contentWindow.location.reload(); } catch { frame.src = frame.src; }
+}
+
+function leaveSlots() {
+  slotKeys = [];
+  selectedSlotKey = null;
+  selectSlot = null;
+  document.documentElement.classList.remove("slots");
+  stage.replaceChildren();
+  runningSig = "";
 }
 
 function showBeside(target, targets) {
@@ -1349,32 +1435,68 @@ function showBeside(target, targets) {
     ? current.key
     : targets.find((item) => item.ready && item.key !== target.key && !lockForTarget(item))?.key;
   if (!primary || !targets.some((item) => item.key === primary && item.ready && !lockForTarget(item))) return;
+  targetsByKey = new Map(targets.map((item) => [item.key, item]));
+  for (const key of [primary, target.key]) dismissedSlots.delete(key);
+  saveDismissedSlots();
   stop();
   mountSlots([primary, target.key], true);
-  runningSig = "";
   renderRunning(targets, primary);
 }
 
 function closeSlot(key) {
   if (!slotKeys.includes(key)) return;
   const keep = slotKeys.find((item) => item !== key);
-  slotKeys = [];
-  document.documentElement.classList.remove("slots");
+  dismissedSlots.add(key);
+  saveDismissedSlots();
+  leaveSlots();
   try { localStorage.removeItem("mobile-pane.slots"); } catch {}
-  runningSig = "";
   loadTargets(keep).catch((e) => setStatus(e.message, true));
+}
+
+async function reconcileSlots(targets) {
+  const invalid = slotKeys.filter((key) => {
+    const target = targets.find((item) => item.key === key);
+    return Boolean(target && lockForTarget(target));
+  });
+  if (!invalid.length) return false;
+  const keep = slotKeys.find((key) => !invalid.includes(key));
+  leaveSlots();
+  if (keep) await loadTargets(keep);
+  else await loadTargets();
+  return true;
+}
+
+async function reconcileLocks() {
+  if (embedKey) {
+    await loadTargets();
+    return;
+  }
+  if (slotKeys.length === 2) {
+    await reconcileSlots(await fetchTargets());
+    return;
+  }
+  await showLockedDevices();
+  if (slotKeys.length === 2) return;
+  await loadTargets();
 }
 
 async function showLockedDevices() {
   if (embedKey || slotKeys.length) return;
-  const owned = Object.entries(locks).filter(([, lock]) => lock.mine).slice(0, 2);
-  const [devices, sims] = await Promise.all([fetch("/devices").then((r) => r.json()), fetch("/sims").then((r) => r.json())]);
-  const targets = toTargets(devices, sims);
-  if (owned.length === 2) {
-    const keys = owned.map(([id]) => targets.find((target) => target.id === id || target.key === id)?.key);
-    if (keys.some((key) => !key)) return;
+  const targets = await fetchTargets();
+  const owned = mineTargets(targets);
+  const mineKeys = new Set(owned.map((target) => target.key));
+  let pruned = false;
+  for (const key of [...dismissedSlots]) {
+    if (!mineKeys.has(key)) {
+      dismissedSlots.delete(key);
+      pruned = true;
+    }
+  }
+  if (pruned) saveDismissedSlots();
+  const openOwned = owned.filter((target) => !dismissedSlots.has(target.key));
+  if (openOwned.length >= 2) {
     stop();
-    mountSlots(keys);
+    mountSlots(openOwned.slice(0, 2).map((target) => target.key));
     return;
   }
   let remembered = [];
@@ -1384,6 +1506,7 @@ async function showLockedDevices() {
     mountSlots(remembered);
   }
 }
+
 </script>
 </body>
 </html>
