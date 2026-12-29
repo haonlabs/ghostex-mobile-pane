@@ -4,7 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mobile Pane</title>
-<script>if (new URLSearchParams(location.search).get("embed")?.trim()) document.documentElement.classList.add("embed");</script>
+<script>
+const pageParams = new URLSearchParams(location.search);
+const slotKeys = pageParams.getAll("slot").slice(0, 2).map((key) => key.trim()).filter(Boolean);
+if (pageParams.get("embed")?.trim()) document.documentElement.classList.add("embed");
+if (slotKeys.length === 2) document.documentElement.classList.add("slots");
+</script>
 <style>
   /* Web extension views get no Ghostex theme (only script slots get ghostex.theme) and sit on an
      opaque host surface, so dark surfaces are solid colors measured from the Ghostex window's
@@ -48,6 +53,9 @@
     #deviceSwitch .kind { display: none; }
   }
   #stage { flex: 1; min-height: 0; display: grid; place-items: center; container-type: size; background: var(--glass); backdrop-filter: blur(16px); }
+  html.slots header, html.slots #statusStrip, html.slots #runPanel { display: none; }
+  html.slots #stage { grid-template-columns: repeat(2, minmax(0, 1fr)); place-items: stretch; gap: 1px; background: var(--line); }
+  html.slots #stage iframe { width: 100%; height: 100%; min-width: 0; border: 0; background: var(--bg); }
   /* Device frame. Our own for every device: the streams carry only the screen (headless emulator,
      simulator framebuffer), never an emulator skin. .device is fitted into the stage with container
      units; its aspect ratio (--ar), bezel and radii come from layoutDevice(). */
@@ -1208,10 +1216,18 @@ if (embedKey) {
   $("embedCaption").hidden = false;
   setEmbedCaption(embedKey.replace(/^(?:android|ios):/, ""), "", embedKey);
   setStatus("Connecting…");
+} else if (slotKeys.length === 2) {
+  for (const key of slotKeys) {
+    const frame = document.createElement("iframe");
+    const params = new URLSearchParams({ embed: key });
+    frame.title = `Device ${key.replace(/^(?:android|ios):/, "")}`;
+    frame.src = `/?${params}`;
+    stage.append(frame);
+  }
 } else {
   initRun({ getTarget: () => current });
 }
-loadTargets().catch((e) => setStatus(e.message, true));
+if (!slotKeys.length) loadTargets().catch((e) => setStatus(e.message, true));
 </script>
 </body>
 </html>
