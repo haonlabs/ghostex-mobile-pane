@@ -84,6 +84,7 @@ export function initRun({ getTarget }) {
 
   let job = null; // Run state's job
   let lastJobId = null;
+  let viewSerial = null;
   let since = 0;
   let pollTimer = null;
   let pollInFlight = false;
@@ -98,6 +99,7 @@ export function initRun({ getTarget }) {
     const target = getTarget?.() ?? null;
     return target?.kind === "android" ? target : null;
   };
+  const selectedSerial = () => getTarget?.()?.id ?? null;
   const pinnedMissing = () => Boolean(project?.flutterSdk?.pinned && !project.flutterSdk.installed);
 
   // ---- skeleton ----------------------------------------------------------------
@@ -442,17 +444,18 @@ export function initRun({ getTarget }) {
     else if (opening) title = "Reading variants…";
     runButton.disabled = Boolean(title);
     runButton.title = title || "Build and run on this device";
-    const runText = isActive(job) && job.kind !== "install" ? "Run again" : "Run";
+    const selectedJob = job?.serial === target?.id ? job : null;
+    const runText = isActive(selectedJob) && selectedJob.kind !== "install" ? "Run again" : "Run";
     runLabel.textContent = runText;
     runButton.setAttribute("aria-label", runText);
 
-    stopButton.disabled = !isActive(job);
+    stopButton.disabled = !isActive(selectedJob);
 
-    const flutter = project?.type === "flutter" || job?.kind === "flutter";
+    const flutter = project?.type === "flutter" || selectedJob?.kind === "flutter";
     reloadButton.hidden = !flutter;
     restartButton.hidden = !flutter;
-    reloadButton.disabled = !job?.canReload;
-    restartButton.disabled = !job?.canReload;
+    reloadButton.disabled = !selectedJob?.canReload;
+    restartButton.disabled = !selectedJob?.canReload;
 
     installRow.hidden = !missing;
     if (missing) {
@@ -465,14 +468,14 @@ export function initRun({ getTarget }) {
     barName.textContent = project?.name ?? "Run";
     barType.textContent = type ? ` · ${type}` : "";
 
-    const phaseLabel = job ? (job.error ? `${job.phase} · ${job.error}` : job.phase) : project ? "Ready" : "";
+    const phaseLabel = selectedJob ? (selectedJob.error ? `${selectedJob.phase} · ${selectedJob.error}` : selectedJob.phase) : project ? "Ready" : "";
     phase.hidden = !phaseLabel;
-    phase.classList.toggle("bad", Boolean(job?.error) || job?.phase === "failed");
+    phase.classList.toggle("bad", Boolean(selectedJob?.error) || selectedJob?.phase === "failed");
     phaseValue.textContent = phaseLabel;
 
-    const showDevice = Boolean(job && job.kind !== "install" && job.serial && job.serial !== target?.id);
+    const showDevice = Boolean(selectedJob && selectedJob.kind !== "install" && selectedJob.serial && selectedJob.serial !== target?.id);
     device.hidden = !showDevice;
-    device.textContent = showDevice ? `on ${deviceLabel(job.serial)}` : "";
+    device.textContent = showDevice ? `on ${deviceLabel(selectedJob.serial)}` : "";
   }
 
   // ---- log ---------------------------------------------------------------------
@@ -523,9 +526,30 @@ export function initRun({ getTarget }) {
 
   async function poll() {
     if (pollInFlight) return;
+    const serial = selectedSerial();
+    if (!serial) {
+      if (viewSerial !== null) {
+        viewSerial = null;
+        since = 0;
+        lastJobId = null;
+        job = null;
+        clearLogView();
+        renderControls();
+      }
+      return;
+    }
+    if (serial !== viewSerial) {
+      viewSerial = serial;
+      since = 0;
+      lastJobId = null;
+      job = null;
+      clearLogView();
+      renderControls();
+    }
     pollInFlight = true;
     try {
-      let state = await getJson(`/run/state?since=${since}`);
+      let state = await getJson(`/run/state?serial=${encodeURIComponent(serial)}&since=${since}`);
+      if (selectedSerial() !== serial) return;
       const id = state.job?.id ?? null;
       if (id !== lastJobId) {
         lastJobId = id;
@@ -533,7 +557,8 @@ export function initRun({ getTarget }) {
           // A new job: show its log from the start, not just what arrived after this poll.
           clearLogView();
           since = 0;
-          state = await getJson("/run/state?since=0");
+          state = await getJson(`/run/state?serial=${encodeURIComponent(serial)}&since=0`);
+          if (selectedSerial() !== serial) return;
         }
       }
       appendLines(state.lines);
@@ -677,10 +702,12 @@ export function initRun({ getTarget }) {
   }
 
   async function stopRun() {
+    const serial = selectedSerial();
+    if (!serial) return;
     clearError();
     stopButton.disabled = true;
     try {
-      await postJson("/run/stop", {});
+      await postJson("/run/stop", { serial });
       startPolling();
     } catch (cause) {
       showError(errorText(cause));
@@ -690,9 +717,11 @@ export function initRun({ getTarget }) {
   }
 
   async function reloadRun(full) {
+    const serial = selectedSerial();
+    if (!serial) return;
     clearError();
     try {
-      await postJson("/run/reload", { full });
+      await postJson("/run/reload", { serial, full });
       startPolling();
     } catch (cause) {
       showError(errorText(cause));
