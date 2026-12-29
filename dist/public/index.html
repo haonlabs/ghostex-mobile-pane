@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mobile Pane</title>
+<script>if (new URLSearchParams(location.search).get("embed")?.trim()) document.documentElement.classList.add("embed");</script>
 <style>
   /* Web extension views get no Ghostex theme (only script slots get ghostex.theme) and sit on an
      opaque host surface, so dark surfaces are solid colors measured from the Ghostex window's
@@ -172,6 +173,35 @@
     header, #stage, #statusStrip, #runPanel { backdrop-filter: none; }
     #stage { background: var(--bg); }
   }
+  /* Embed mode (?embed=<target>): compact single-row column header + screen + status only. */
+  #embedCaption[hidden] { display: none; }
+  html.embed #deviceSwitch,
+  html.embed header .spacer,
+  html.embed #runToggle,
+  html.embed #moreButton,
+  html.embed #runPanel,
+  html.embed #devicesPanel,
+  html.embed #moreMenu { display: none; }
+  html.embed header { padding: 4px 6px; gap: 6px; min-height: 35px; }
+  html.embed #embedCaption { display: flex; align-items: center; gap: 5px; flex: 1 1 0; min-width: 0; overflow: hidden; font-size: 12px; color: var(--fg); }
+  html.embed #embedCaption .name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  html.embed #embedCaption .id { flex: 0 0 auto; max-width: 10ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px/1 ui-monospace, monospace; font-variant-numeric: tabular-nums; color: var(--muted); }
+  html.embed #embedCaption .kbd { display: none; flex: none; color: var(--focus); }
+  html.embed #embedCaption .kbd svg.i { width: 14px; height: 14px; display: block; }
+  html.embed body.typing #embedCaption .name { font-weight: 600; }
+  html.embed body.typing #embedCaption .kbd { display: inline-flex; }
+  html.embed #keys .btn.icon { width: 24px; height: 24px; }
+  html.embed #keys .btn.icon:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+  html.embed #keys .btn.icon:active { background: color-mix(in srgb, var(--fg) 14%, transparent); }
+  html.embed #keys .btn.icon:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+  html.embed #keys svg.i { width: 14px; height: 14px; }
+  html.embed .device { width: min(calc(100cqw - 16px), calc((100cqh - 16px) * var(--ar, 0.5))); }
+  html.embed #statusStrip { padding: 0 6px; }
+  @media (max-width: 190px) {
+    html.embed header { padding: 4px; gap: 4px; }
+    html.embed #embedCaption { gap: 3px; }
+    html.embed #embedCaption .id { font-size: 10.5px; }
+  }
 </style>
 </head>
 <body>
@@ -189,8 +219,14 @@
   <symbol id="i-up" viewBox="0 0 24 24"><path d="m7 14 5-5 5 5"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v5h-5"/></symbol>
   <symbol id="i-panel" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 14h16"/><path d="m9 17 0 0"/></symbol>
+  <symbol id="i-kbd" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M12 10h.01M17 10h.01M8 14h8"/></symbol>
 </svg>
 <header>
+  <div id="embedCaption" hidden>
+    <span class="kbd" title="Keyboard input active" aria-hidden="true"><svg class="i"><use href="#i-kbd"/></svg></span>
+    <span class="name" id="embedName"></span>
+    <span class="id" id="embedId" hidden></span>
+  </div>
   <button id="deviceSwitch" class="btn" popovertarget="devicesPanel" title="Switch or start a device">
     <span class="dot" id="switchDot" hidden></span>
     <span class="name" id="switchName">No device</span>
@@ -270,6 +306,7 @@ import { initRun } from "/run.js";
 
 const $ = (id) => document.getElementById(id);
 const stage = $("stage");
+const embedKey = new URLSearchParams(location.search).get("embed")?.trim() || null;
 let worker = null;
 let current = null; // { key, kind: "android" | "ios", id, label }
 let canvas = null;
@@ -357,7 +394,45 @@ function renderRunning(targets, shownKey) {
   }));
 }
 
+function embedBadge(target) {
+  if (target.kind === "ios") return target.id.slice(0, 6);
+  if (target.short === target.id) return "";
+  const emu = /^emulator-(\d+)$/.exec(target.id);
+  if (emu) return emu[1];
+  const wifi = /^\d+\.\d+\.\d+\.(\d+:\d+)$/.exec(target.id);
+  if (wifi) return `.${wifi[1]}`;
+  return target.id;
+}
+
+function setEmbedCaption(name, id, title) {
+  $("embedName").textContent = name;
+  $("embedId").textContent = id;
+  $("embedId").hidden = !id;
+  $("embedCaption").title = title;
+}
+
 async function loadTargets(preferKey) {
+  if (embedKey) {
+    const [devices, sims] = await Promise.all([
+      embedKey.startsWith("android:") ? fetch("/devices").then((r) => r.json()) : [],
+      embedKey.startsWith("ios:") ? fetch("/sims").then((r) => r.json()) : [],
+    ]);
+    const target = toTargets(devices, sims).find((t) => t.key === embedKey);
+    if (!target) {
+      stop();
+      setEmbedCaption(embedKey.replace(/^(?:android|ios):/, ""), "", embedKey);
+      setStatus(`Device ${embedKey} is not connected.`, true);
+      return;
+    }
+    if (!target.ready) {
+      stop();
+      setEmbedCaption(target.short ?? target.label, embedBadge(target), target.label);
+      setStatus(`${target.label} · ${target.note}`, target.note !== "booting");
+      return;
+    }
+    if (target.key !== current?.key || !worker) start(target);
+    return;
+  }
   const [devices, sims] = await Promise.all([fetch("/devices").then((r) => r.json()), fetch("/sims").then((r) => r.json())]);
   const targets = toTargets(devices, sims);
   const ready = targets.filter((t) => t.ready);
@@ -379,6 +454,7 @@ function stop() {
   canvas = null;
   video = null;
   delete document.body.dataset.platform;
+  document.body.classList.remove("typing");
   stage.replaceChildren();
   $("hud").textContent = "";
   $("switchName").textContent = "No device";
@@ -398,6 +474,7 @@ function start(target, opts = {}) {
   $("switchKind").textContent = target.kind === "ios" ? "iOS" : "Android";
   $("switchKind").hidden = false;
   $("deviceSwitch").title = `Switch or start a device · ${target.label}`;
+  if (embedKey) setEmbedCaption(target.short ?? target.label, embedBadge(target), target.label);
   setStatus(`Connecting to ${target.label}…`);
   // A canvas can only be transferred once, so every stream gets a fresh one.
   canvas = document.createElement("canvas");
@@ -406,6 +483,10 @@ function start(target, opts = {}) {
   device.append(Object.assign(document.createElement("div"), { className: "bezel" }), canvas);
   canvas.setAttribute("aria-label", "Device screen. Click to interact, then type to send keys. Option+drag pinches.");
   stage.append(device);
+  if (document.activeElement === $("ime")) {
+    device.classList.add("typing");
+    document.body.classList.add("typing");
+  }
   attachInput(canvas);
   const offscreen = canvas.transferControlToOffscreen();
   // Android: ask for no more pixels than the pane can show. iOS sends its native size.
@@ -423,10 +504,12 @@ function start(target, opts = {}) {
       const sideways = data.orientation === "landscape_left" || data.orientation === "landscape_right";
       video = sideways ? { width: data.height, height: data.width, orientation: data.orientation } : { width: data.width, height: data.height, orientation: data.orientation };
       layoutDevice();
-      setStatus(`${data.deviceName} · ${video.width}×${video.height}`);
+      setStatus(embedKey ? "" : `${data.deviceName} · ${video.width}×${video.height}`);
     } else if (data.type === "stats") {
-      const l = data.latencyMs;
-      $("hud").textContent = `${data.fps} fps · ${l.p50 ?? "–"}/${l.p95 ?? "–"} ms · ${Math.round(data.kbps / 1000 * 10) / 10} Mbps${data.dropped ? ` · drop ${data.dropped}` : ""}`;
+      if (!embedKey) {
+        const l = data.latencyMs;
+        $("hud").textContent = `${data.fps} fps · ${l.p50 ?? "–"}/${l.p95 ?? "–"} ms · ${Math.round(data.kbps / 1000 * 10) / 10} Mbps${data.dropped ? ` · drop ${data.dropped}` : ""}`;
+      }
     } else if (data.type === "decoder-unsupported") {
       // This engine can't decode H.264: reconnect with a stream that needs no decoder.
       if (target.kind === "ios" && streamOpts.video !== "mjpeg") {
@@ -451,7 +534,7 @@ function start(target, opts = {}) {
     } else if (data.type === "closed") {
       worker?.terminate(); // ↻ or picking the device starts it again
       worker = null;
-      setStatus("Stream closed. Reconnect from the device menu.", true);
+      setStatus(embedKey ? "Stream closed." : "Stream closed. Reconnect from the device menu.", true);
     }
   };
   worker.postMessage({ type: "start", url: `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/video?${query}`, canvas: offscreen }, [offscreen]);
@@ -694,7 +777,7 @@ $("wifiToggle").onclick = () => {
   $("wifiToggle").setAttribute("aria-expanded", String(!$("wifiBlock").hidden));
 };
 // Stored by the server (the agent CLI reads it too), not in localStorage.
-fetch("/settings").then((r) => r.json()).then((s) => ($("shutdownIdle").checked = s.shutdownIdle), () => {});
+if (!embedKey) fetch("/settings").then((r) => r.json()).then((s) => ($("shutdownIdle").checked = s.shutdownIdle), () => {});
 $("shutdownIdle").onchange = (e) => postJson("/settings", { shutdownIdle: e.target.checked }).catch((err) => { e.target.checked = !e.target.checked; setStatus(err.message, true); });
 
 // ---- input -------------------------------------------------------------------
@@ -731,6 +814,11 @@ $("frame").onclick = () => {
   layoutDevice();
   $("moreMenu").hidePopover();
 };
+window.addEventListener("storage", (e) => {
+  if (e.key !== "mobile-pane.frame" && e.key !== null) return;
+  frameOn = e.newValue !== "off";
+  layoutDevice();
+});
 layoutDevice(); // show the stored frame setting before the first stream
 
 /** Pointer position → video-frame pixels (the canvas is exactly the screen; the letterbox math is kept for safety). */
@@ -892,8 +980,14 @@ function attachInput(el) {
     else if (/[^\x20-\x7e]/.test(value)) send(setClipboard(value, true));
     else send(text(value));
   };
-  ime.addEventListener("focus", () => canvas?.parentElement?.classList.add("typing"));
-  ime.addEventListener("blur", () => canvas?.parentElement?.classList.remove("typing"));
+  ime.addEventListener("focus", () => {
+    canvas?.parentElement?.classList.add("typing");
+    document.body.classList.add("typing");
+  });
+  ime.addEventListener("blur", () => {
+    canvas?.parentElement?.classList.remove("typing");
+    document.body.classList.remove("typing");
+  });
   // Clicking anywhere in the pane that is not one of its own text fields keeps the device the keyboard
   // target, so keys work after a click on the header, the stage or a button, not only on the screen.
   document.addEventListener("pointerdown", (e) => {
@@ -1009,7 +1103,13 @@ document.querySelectorAll("[data-action]").forEach((b) => (b.onclick = () => ACT
 $("refresh").onclick = () => loadTargets().catch((e) => setStatus(e.message, true));
 // Hidden pane: stop decoding but keep the connection; on return ask for a keyframe.
 document.addEventListener("visibilitychange", () => worker?.postMessage({ type: document.hidden ? "pause" : "resume" }));
-initRun({ getTarget: () => current });
+if (embedKey) {
+  $("embedCaption").hidden = false;
+  setEmbedCaption(embedKey.replace(/^(?:android|ios):/, ""), "", embedKey);
+  setStatus("Connecting…");
+} else {
+  initRun({ getTarget: () => current });
+}
 loadTargets().catch((e) => setStatus(e.message, true));
 </script>
 </body>
