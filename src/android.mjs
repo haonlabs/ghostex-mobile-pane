@@ -13,12 +13,93 @@ const LOCAL_JAR = join(dirname(fileURLToPath(import.meta.url)), "vendor", `scrcp
 const DEVICE_JAR = `/data/local/tmp/mobile-pane-scrcpy-${SCRCPY_VERSION}.jar`;
 export const CONTROL_RESET_VIDEO = Buffer.from([17]); // ControlMessage.TYPE_RESET_VIDEO: asks for a new keyframe
 
-export function run(cmd, args, timeout = 15000) {
+function execCmd(cmd, args, timeout = 15000) {
   return new Promise((resolve) => {
     execFile(cmd, args, { timeout, maxBuffer: 16 << 20 }, (error, stdout, stderr) =>
       resolve({ ok: !error, stdout: String(stdout).trim(), stderr: error?.killed ? `${basename(cmd)} timed out after ${timeout / 1000} s` : String(stderr).trim() }),
     );
   });
+}
+
+// Every adb client auto-starts the server when none runs, and the panel, locks, Wi-Fi and Run spawn
+// clients constantly — during a restart they must wait below instead of racing the kill/start.
+let restarting = null;
+
+export async function run(cmd, args, timeout = 15000) {
+  while (restarting && basename(cmd) === "adb") await restarting.catch(() => {});
+  return execCmd(cmd, args, timeout);
+}
+
+export async function waitAdbRestart() {
+  while (restarting) await restarting.catch(() => {});
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function usbSerials(adb) {
+  const { ok, stdout } = await execCmd(adb, ["devices", "-l"]);
+  if (!ok) return [];
+  return stdout
+    .split("\n")
+    .slice(1)
+    .filter(Boolean)
+    .map((line) => line.trim().split(/\s+/))
+    .filter(([, state]) => state === "device")
+    .map(([serial]) => serial)
+    .filter((s) => !s.includes(":") && !s.startsWith("emulator-") && !s.endsWith("._adb-tls-connect._tcp"));
+}
+
+function portInUse(port) {
+  return new Promise((resolve) => {
+    const s = connect(port, "127.0.0.1");
+    s.once("connect", () => {
+      s.destroy();
+      resolve(true);
+    });
+    s.once("error", () => resolve(false));
+  });
+}
+
+export async function restartAdbServer() {
+  if (restarting) return restarting;
+  restarting = (async () => {
+    const { adb } = await androidSdk();
+    if (!adb) throw new Error("adb not found (set ANDROID_HOME)");
+    const before = await usbSerials(adb);
+    const port = Number(process.env.ANDROID_ADB_SERVER_PORT) || 5037;
+    const cycle = async () => {
+      await execCmd(adb, ["kill-server"]); // fails harmlessly when no server runs
+      for (const end = Date.now() + 5000; (await portInUse(port)) && Date.now() < end; await sleep(100)) {}
+      let error = "";
+      for (let i = 0; i < 10; i++) {
+        const r = await execCmd(adb, ["start-server"], 30000);
+        if (r.ok) return;
+        error = r.stderr || r.stdout;
+        await sleep(300);
+      }
+      throw new Error(`adb start-server failed: ${error || "no answer"}`);
+    };
+    const stillMissing = async () => {
+      for (const end = Date.now() + 8000; ; await sleep(500)) {
+        const now = await usbSerials(adb);
+        const gone = before.filter((s) => !now.includes(s));
+        if (!gone.length || Date.now() >= end) return gone;
+      }
+    };
+    await cycle();
+    // A server started while the old one was still dying can miss a USB device until the next restart.
+    let gone = await stillMissing();
+    if (gone.length) {
+      await cycle();
+      gone = await stillMissing();
+    }
+    if (gone.length) throw new Error(`adb restarted, but ${gone.join(", ")} did not come back`);
+  })();
+  try {
+    return await restarting;
+  } finally {
+    restarting = null;
+  }
 }
 
 async function exists(p) {
@@ -283,6 +364,7 @@ export async function startScrcpy(serial, { maxSize = 0, maxFps = 60, bitRate = 
     // video=false: input only, for when frames come from elsewhere (emulator gRPC).
     ...(withVideo ? ["video_codec=h264", `max_fps=${maxFps}`, `video_bit_rate=${bitRate}`, ...(maxSize > 0 ? [`max_size=${maxSize}`] : [])] : ["video=false"]),
   ];
+  await waitAdbRestart();
   const server = spawn(adb, ["-s", serial, "shell", `CLASSPATH=${DEVICE_JAR}`, "app_process", "/", "com.genymobile.scrcpy.Server", SCRCPY_VERSION, ...params], {
     stdio: ["ignore", "pipe", "pipe"],
   });

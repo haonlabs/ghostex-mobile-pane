@@ -7,7 +7,7 @@ import { lookup } from "node:dns/promises";
 import { randomInt } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { androidSdk, listDevices, run } from "./android.mjs";
+import { androidSdk, listDevices, restartAdbServer, run } from "./android.mjs";
 
 const CONNECT = "_adb-tls-connect._tcp";
 const PAIRING = "_adb-tls-pairing._tcp";
@@ -176,11 +176,7 @@ export async function connectPhone({ name, address, code }) {
 
 /** Only from a user click: restarts the adb server (it then inherits the Local Network permission), then reconnects phones now. */
 export async function restartAdb() {
-  const { adb } = await androidSdk();
-  if (!adb) throw new Error("adb not found (set ANDROID_HOME)");
-  await run(adb, ["kill-server"]); // fails harmlessly when no server runs
-  const r = await run(adb, ["start-server"], 30000);
-  if (!r.ok) throw new Error(`adb start-server failed: ${r.stderr || r.stdout || "no answer"}`);
+  await restartAdbServer();
   retryAfter.clear();
   await reconnectDropped().catch(() => {});
 }
