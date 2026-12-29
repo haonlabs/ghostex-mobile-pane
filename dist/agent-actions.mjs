@@ -23,9 +23,9 @@ const unit = (v, name) => {
   return v;
 };
 
-/** Each device also shows `lock: {project, since}` while a project holds it (see device-lock.mjs). */
+/** Each device also shows `lock: {project, since, mine}` while a project holds it (see device-lock.mjs). */
 export async function devices(_args, dataDir) {
-  const [all, locks] = await Promise.all([settled(await listedDevices()), dataDir ? holders(dataDir) : {}]);
+  const [all, locks] = await Promise.all([listedDevices().then(settled), dataDir ? projectOf().then((owner) => holders(dataDir, owner)) : {}]);
   return all.map((d) => (locks[d.device] ? { ...d, lock: locks[d.device] } : d));
 }
 
@@ -113,12 +113,21 @@ function matchDevice(list, device) {
   return matches[0] ?? null;
 }
 
-/** `device` may be a serial, udid or (part of) a name; without it, the only ready device. */
-async function target(device) {
+/** `device` may be a serial, udid or (part of) a name; without it, the caller's held device or the only free ready one. */
+async function target(device, dataDir) {
   const ready = (await settled(await listedDevices())).filter((d) => d.state === "ready");
   if (!device) {
+    if (!ready.length) throw new Error("no device is ready");
+    const locks = dataDir ? await holders(dataDir, await projectOf()) : {};
+    const held = ready.filter((d) => locks[d.device]?.mine);
+    if (held.length === 1) return held[0];
+    if (held.length > 1) throw new Error(`this project holds ${held.length} devices, pass "device": ${held.map((d) => d.device).join(", ")}`);
+    const free = ready.filter((d) => !locks[d.device]);
+    if (free.length === 1) return free[0];
+    if (free.length > 1) throw new Error(`several devices are ready, pass "device": ${free.map((d) => d.device).join(", ")}`);
+    // One ready device held by another project: return it so write actions wait on its lock.
     if (ready.length === 1) return ready[0];
-    throw new Error(ready.length ? `several devices are ready, pass "device": ${ready.map((d) => d.device).join(", ")}` : "no device is ready");
+    throw new Error(`all ready devices are in use by other projects, pass "device": ${ready.map((d) => `${d.device} (${locks[d.device].project})`).join(", ")}`);
   }
   const t = matchDevice(ready, device);
   if (!t) throw new Error(`no ready device matches ${device}`);
@@ -141,7 +150,7 @@ async function androidSize(serial) {
 }
 
 export async function screenshot({ device }, dataDir) {
-  const t = await target(device);
+  const t = await target(device, dataDir);
   const dir = join(dataDir, "screenshots");
   await mkdir(dir, { recursive: true });
   const path = join(dir, `${t.platform}-${new Date().toISOString().replace(/[:.]/g, "-")}.png`);
@@ -159,7 +168,7 @@ export async function screenshot({ device }, dataDir) {
 
 export async function tap(args, dataDir) {
   const { device, x, y } = args;
-  const t = await target(device);
+  const t = await target(device, dataDir);
   unit(x, "x");
   unit(y, "y");
   await hold(t, args, dataDir);
@@ -174,7 +183,7 @@ export async function tap(args, dataDir) {
 
 export async function swipe(args, dataDir) {
   let { device, x1, y1, x2, y2, ms = 300 } = args;
-  const t = await target(device);
+  const t = await target(device, dataDir);
   [x1, y1, x2, y2].forEach((v, i) => unit(v, ["x1", "y1", "x2", "y2"][i]));
   ms = Math.min(Math.max(Number(ms) || 300, 50), 5000);
   await hold(t, args, dataDir);
@@ -194,7 +203,7 @@ export async function swipe(args, dataDir) {
 
 export async function type(args, dataDir) {
   const { device, text } = args;
-  const t = await target(device);
+  const t = await target(device, dataDir);
   if (typeof text !== "string" || !text || text.length > 2000) throw new Error("text must be 1 to 2000 characters");
   await hold(t, args, dataDir);
   if (t.platform === "ios") {
@@ -212,7 +221,7 @@ export async function type(args, dataDir) {
 
 export async function key(args, dataDir) {
   const { device, key: name } = args;
-  const t = await target(device);
+  const t = await target(device, dataDir);
   await hold(t, args, dataDir);
   if (t.platform === "ios") {
     // Home as a bottom-edge swipe also leaves the App Switcher; SE models have a real Home button.
@@ -229,7 +238,7 @@ export async function key(args, dataDir) {
 
 export async function install(args, dataDir) {
   const { device, path } = args;
-  const t = await target(device);
+  const t = await target(device, dataDir);
   if (typeof path !== "string" || !path.startsWith("/")) throw new Error("path must be an absolute path");
   await access(path);
   await hold(t, args, dataDir);
@@ -247,7 +256,7 @@ export async function install(args, dataDir) {
 
 export async function launch(args, dataDir) {
   const { device, app } = args;
-  const t = await target(device);
+  const t = await target(device, dataDir);
   if (typeof app !== "string" || !/^[A-Za-z0-9._-]+$/.test(app)) throw new Error("app must be a package name or bundle id");
   await hold(t, args, dataDir);
   await openPane();
@@ -261,8 +270,8 @@ export async function launch(args, dataDir) {
 }
 
 /** Visible elements with text or a label: [{ role, text, x, y, w, h }], x/y = center, all 0..1. */
-export async function ui({ device }) {
-  const t = await target(device);
+export async function ui({ device }, dataDir) {
+  const t = await target(device, dataDir);
   const out = [];
   const r2 = (v) => Math.round(v * 1000) / 1000;
   if (t.platform === "ios") {

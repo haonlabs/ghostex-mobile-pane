@@ -111,6 +111,15 @@ const hasSession = (lock, session) => !!session && (lock?.session === session ||
 const mine = (lock, owner) =>
   lock?.project?.id === owner.id || (!(lock?.project?.inGit !== false && owner.inGit) && hasSession(lock, owner.session));
 
+function effectiveOwner(locks, owner) {
+  const holder =
+    !owner.inGit && !locks.some((l) => l.project.id === owner.id)
+      ? locks.find((l) => !isSweeper(l.project) && mine(l, owner) && l.project.inGit !== false) ??
+        locks.find((l) => !isSweeper(l.project) && mine(l, owner))
+      : null;
+  return holder ? { ...holder.project, ...(owner.session ? { session: owner.session } : {}) } : owner;
+}
+
 /** Creates the lock file complete or not at all: write a temp file, then hard-link it into place (fails if it exists). */
 async function create(dataDir, device, owner, since, used = Date.now()) {
   await mkdir(dirOf(dataDir), { recursive: true });
@@ -167,12 +176,7 @@ async function take(dataDir, device, owner, marker, { wait = WAIT_S, onWait, can
         return { ok: true };
       }
 
-      const holder =
-        !owner.inGit && !locks.some((l) => l.project.id === owner.id)
-          ? locks.find((l) => !isSweeper(l.project) && mine(l, owner) && l.project.inGit !== false) ??
-            locks.find((l) => !isSweeper(l.project) && mine(l, owner))
-          : null;
-      const effective = holder ? { ...holder.project, ...(owner.session ? { session: owner.session } : {}) } : owner;
+      const effective = effectiveOwner(locks, owner);
       const myLocks = locks.filter((l) => !isSweeper(l.project) && mine(l, effective));
       const otherLocks = locks.filter((l) => !isSweeper(l.project) && !mine(l, effective));
 
@@ -235,12 +239,17 @@ export async function release(dataDir, owner, device, shutdown) {
   return freed;
 }
 
-/** { <device id>: {project, since, used} } for every lock that has not gone stale. */
-export async function holders(dataDir) {
+/** { <device id>: {project, since, mine?} } for every lock that has not gone stale; `mine` is set when `owner` is given. */
+export async function holders(dataDir, owner) {
+  const locks = await allFresh(dataDir);
+  const effective = owner ? effectiveOwner(locks, owner) : null;
   const out = {};
-  for (const name of await readdir(dirOf(dataDir)).catch(() => [])) {
-    const lock = name.endsWith(".json") && (await readJson(join(dirOf(dataDir), name)));
-    if (fresh(lock)) out[lock.device] = { project: lock.project.name, since: lock.since };
+  for (const lock of locks) {
+    out[lock.device] = {
+      project: lock.project.name,
+      since: lock.since,
+      ...(effective ? { mine: !isSweeper(lock.project) && mine(lock, effective) } : {}),
+    };
   }
   return out;
 }
