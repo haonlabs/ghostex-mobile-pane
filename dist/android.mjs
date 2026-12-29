@@ -61,6 +61,14 @@ export async function listDevices() {
     });
 }
 
+export async function deviceLockId(serial) {
+  if (serial.startsWith("emulator-") || /^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i.test(serial)) return serial;
+  const { adb } = await androidSdk();
+  if (!adb) return serial;
+  const result = await run(adb, ["-s", serial, "shell", "getprop", "ro.serialno"], 5000);
+  return result.ok && result.stdout.trim() ? result.stdout.trim() : serial;
+}
+
 /** Current display rotation 0-3 (quarter turns). Android 10+ reports it in the window manager dump. */
 export async function displayRotation(serial) {
   const { adb } = await androidSdk();
