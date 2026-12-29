@@ -1,9 +1,9 @@
 // Mobile Pane server: serves the viewer, lists devices and streams scrcpy H.264 over WebSocket.
 // Also serves the capability probe (/probe.html) for checking other machines.
 import { createServer } from "node:http";
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { readFile, readdir, realpath, stat, writeFile, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { acceptWebSocket } from "./ws.mjs";
 import { androidSdk, listDevices, listAvds, startAvd, stopAvd, run, startScrcpy, rotatePhone, CONTROL_RESET_VIDEO } from "./android.mjs";
@@ -12,7 +12,7 @@ import { grpcEndpoint, startGrpcStream } from "./emulator-grpc.mjs";
 import { wifiState, connectPhone, startQr, cancelQr, restartAdb } from "./wifi.mjs";
 import { detectProject, listVariants, recentProjects, rememberProject } from "./project.mjs";
 import { startRun, stopRun, reloadRun, runState, installFlutter, runningSerial } from "./runner.mjs";
-import { sweep } from "./device-lock.mjs";
+import { STALE_MS, projectOf, sweep } from "./device-lock.mjs";
 import { getSettings, saveSettings, shutdownDevice } from "./idle-shutdown.mjs";
 
 const port = Number.parseInt(process.argv[2] ?? "", 10);
@@ -373,12 +373,50 @@ function readBody(request) {
 const json = (response, status, body) =>
   response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
 
+async function resolveLockOwner(raw) {
+  if (!raw || raw.length > 4096 || raw.includes("\0") || !isAbsolute(raw) || raw.split("/").includes("..")) return null;
+  try {
+    if (!(await stat(raw)).isDirectory()) return null;
+    // Pane identifies by project path, never by the server process's session env.
+    return await projectOf(await realpath(raw), { session: null });
+  } catch {
+    return null;
+  }
+}
+
+async function listLocks(pathParam) {
+  const dir = join(DATA_DIR, "locks");
+  const locks = [];
+  for (const name of await readdir(dir).catch(() => [])) {
+    if (!name.endsWith(".json")) continue;
+    let lock = null;
+    try {
+      lock = JSON.parse(await readFile(join(dir, name), "utf8"));
+    } catch {
+      continue;
+    }
+    if (typeof lock?.device !== "string" || !lock.device || typeof lock.project?.id !== "string" || typeof lock.project?.name !== "string") continue;
+    if (lock.project.id === "(idle sweep)" || !Number.isFinite(lock.used) || Date.now() - lock.used >= STALE_MS) continue;
+    locks.push(lock);
+  }
+  const owner = locks.length ? await resolveLockOwner(pathParam) : null;
+  const out = Object.create(null);
+  for (const lock of locks) {
+    out[lock.device] = { project: lock.project.name, since: lock.since ?? null, mine: Boolean(owner && lock.project.id === owner.id) };
+  }
+  return out;
+}
+
 const server = createServer(async (request, response) => {
   const url = new URL(request.url, "http://127.0.0.1");
   if (request.method !== "GET" && !ALLOWED_ORIGINS.has(request.headers.origin)) return json(response, 403, { error: "forbidden origin" });
   try {
     if (url.pathname === "/health") return json(response, 200, { ok: true });
     if (url.pathname === "/devices") return json(response, 200, await listDevices());
+    if (url.pathname === "/locks" && request.method === "GET") {
+      if (request.headers.origin && !ALLOWED_ORIGINS.has(request.headers.origin)) return json(response, 403, { error: "forbidden origin" });
+      return json(response, 200, await listLocks(url.searchParams.get("path")));
+    }
     if (url.pathname === "/avds") return json(response, 200, await listAvds());
     if (url.pathname === "/sims") return json(response, 200, await listSims());
     if (url.pathname === "/sims/boot" && request.method === "POST") return json(response, 200, await bootSim(JSON.parse(await readBody(request)).udid));
