@@ -13,6 +13,8 @@ for (const d of [repo, outside, other, otherRepo, tools, data]) await mkdir(d, {
 execFileSync("git", ["init", "-q"], { cwd: repo });
 execFileSync("git", ["init", "-q"], { cwd: otherRepo });
 
+const devicesFile = join(root, "devices");
+await writeFile(devicesFile, "List of devices attached\nfake-1 device model:Fake\n");
 const log = join(root, "adb.log");
 const rotation = join(root, "rotation");
 await writeFile(rotation, "0");
@@ -21,7 +23,7 @@ const script = async (name, body) => {
   await chmod(join(tools, name), 0o755);
 };
 await script("adb", `case "$*" in
-"devices -l") printf 'List of devices attached\\nfake-1 device model:Fake\\n';;
+"devices -l") cat "${devicesFile}";;
 *"wm size") printf 'Physical size: 1080x2400\\n';;
 *"dumpsys window displays") printf 'mRotation=%s\\n' "$(cat ${rotation})";;
 *"input swipe"*) printf '%s\\n' "$*" >> "${log}";;
@@ -33,9 +35,10 @@ const env = { ...process.env, ANDROID_HOME: join(root, "sdk"), PATH: `${tools}:$
 const call = (cwd, session, action, args = {}) =>
   new Promise((resolve) => {
     const t0 = Date.now();
-    execFile(process.execPath, [cli, action, JSON.stringify(args)], { cwd, env: { ...env, GHOSTEX_GLOBAL_SESSION_REF: session }, timeout: 40000 }, (error, stdout) =>
-      resolve({ ...(error?.killed ? { hung: true } : JSON.parse(stdout)), ms: Date.now() - t0 }),
-    );
+    execFile(process.execPath, [cli, action, JSON.stringify(args)], { cwd, env: { ...env, GHOSTEX_GLOBAL_SESSION_REF: session }, timeout: 40000 }, (error, stdout) => {
+      const answer = error?.killed ? { hung: true } : JSON.parse(stdout);
+      resolve(Array.isArray(answer) ? answer : { ...answer, ms: Date.now() - t0 });
+    });
   });
 const back = { key: "back" };
 
@@ -93,5 +96,33 @@ await writeFile(rotation, "0");
 const issued = (await swipes()).length;
 assert.match((await call(repo, "S1:P1:A", "swipe", { x1: 1.5, y1: 0, x2: 0, y2: 0 })).error, /x1 must be a number from 0 to 1/);
 assert.equal((await swipes()).length, issued);
+
+// two projects, two phones and an emulator: picking, sharing and turn-taking
+assert.deepEqual((await call(repo, "S1:P1:A", "release")).released, ["fake-1"]);
+await writeFile(devicesFile, "List of devices attached\nfake-1 device model:Fake\nfake-2 device model:Fake\n");
+assert.match((await call(repo, "S1:P1:A", "key", { ...back, device: "Fake" })).error, /several devices match/);
+assert.equal((await call(repo, "S1:P1:A", "key", { ...back, device: "fake-1" })).ok, true);
+const picksFree = await call(other, "S1:P1:B", "key", { ...back, wait: 0 });
+// names no device: takes the phone project A does not hold
+assert.equal(picksFree.ok, true, JSON.stringify(picksFree));
+assert.equal((await call(other, "S1:P1:B", "key", back)).ok, true);
+const seen = await call(other, "S1:P1:B", "devices");
+assert.equal(seen.find((d) => d.device === "fake-1").lock.mine, false);
+assert.equal(seen.find((d) => d.device === "fake-2").lock.mine, true);
+assert.match((await call(other, "S1:P1:B", "key", { ...back, device: "fake-1", wait: 0 })).error, /busy: in use by project repo/);
+await writeFile(devicesFile, "List of devices attached\nfake-1 device model:Fake\nfake-2 device model:Fake\nemulator-5554 device model:Pixel\n");
+assert.match((await call(repo, "S1:P1:A", "key", { ...back, device: "emulator-5554", wait: 0 })).error, /busy: in use by project other since/);
+assert.deepEqual((await call(other, "S1:P1:B", "release")).released, ["fake-2"]);
+assert.equal((await call(repo, "S1:P1:A", "key", { ...back, device: "emulator-5554" })).ok, true);
+assert.match((await call(other, "S1:P1:B", "key", { ...back, device: "fake-2", wait: 0 })).error, /busy: in use by project repo/);
+assert.match((await call(repo, "S1:P1:A", "key", { ...back, device: "fake-2", wait: 0 })).error, /already holds 2 devices/);
+const twoHeld = await call(repo, "S1:P1:A", "key", { ...back, wait: 0 });
+assert.match(twoHeld.error, /this project holds 2 devices, pass "device":/);
+assert.ok(twoHeld.error.includes("fake-1") && twoHeld.error.includes("emulator-5554"), twoHeld.error);
+await writeFile(devicesFile, "List of devices attached\nfake-2 device model:Fake\nemulator-5554 device model:Pixel\n");
+assert.deepEqual((await call(repo, "S1:P1:A", "release", { device: "fake-1" })).released, ["fake-1"]);
+assert.equal((await call(repo, "S1:P1:A", "key", { ...back, wait: 0 })).ok, true);
+assert.deepEqual((await call(repo, "S1:P1:A", "release")).released, ["emulator-5554"]);
+assert.match((await call(repo, "S1:P1:A", "key", { ...back, wait: 0 })).error, /several devices are ready, pass "device":/);
 
 console.log("agent-check: ok");
