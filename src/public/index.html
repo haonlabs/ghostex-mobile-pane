@@ -53,7 +53,8 @@ if (slotKeys.length === 2) document.documentElement.classList.add("slots");
     #deviceSwitch .kind { display: none; }
   }
   #stage { flex: 1; min-height: 0; display: grid; place-items: center; container-type: size; background: var(--glass); backdrop-filter: blur(16px); }
-  html.slots header, html.slots #statusStrip, html.slots #runPanel { display: none; }
+  html.slots header { display: flex; flex: none; }
+  html.slots header > :not(#deviceSwitch), html.slots #statusStrip, html.slots #runPanel { display: none; }
   html.slots #stage { grid-template-columns: repeat(2, minmax(0, 1fr)); place-items: stretch; gap: 1px; background: var(--line); }
   html.slots #stage iframe { width: 100%; height: 100%; min-width: 0; border: 0; background: var(--bg); }
   html.slots #stage iframe[aria-current="true"] { outline: 2px solid var(--focus); outline-offset: -2px; }
@@ -125,6 +126,8 @@ if (slotKeys.length === 2) document.documentElement.classList.add("slots");
   #devicesPanel .runRow { display: flex; align-items: center; gap: 4px; }
   #devicesPanel .runRow + .runRow { border-top: 1px solid var(--line); }
   #devicesPanel .runRow .btn { flex: none; height: 24px; width: 24px; }
+  #devicesPanel .slotAction { flex: none; padding: 3px 6px; font-size: 11px; }
+  #devicesPanel .runRow .slotAction { width: auto; white-space: nowrap; }
   #devicesPanel .row.run { flex: 1; min-width: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   #devicesPanel .row.run:hover:not(:disabled) { background: color-mix(in srgb, var(--focus) 10%, transparent); }
   #devicesPanel .row.run.sel { background: color-mix(in srgb, var(--focus) 16%, transparent); }
@@ -404,7 +407,7 @@ function lockForTarget(target) {
 let runningSig = "";
 function renderRunning(targets, shownKey) {
   // The panel polls every second; rebuilding identical rows would swallow clicks mid-press.
-  const sig = JSON.stringify([targets, shownKey, targets.map(lockForTarget)]);
+  const sig = JSON.stringify([targets, shownKey, targets.map(lockForTarget), slotKeys]);
   if (sig === runningSig) return;
   runningSig = sig;
   if (!targets.length) {
@@ -429,6 +432,21 @@ function renderRunning(targets, shownKey) {
       loadTargets(t.key).catch((e) => setStatus(e.message, true));
     };
     wrap.append(button);
+    if (t.ready && !lock && !embedKey) {
+      const slotAction = document.createElement("button");
+      slotAction.type = "button";
+      slotAction.className = "btn slotAction";
+      if (slotKeys.includes(t.key)) {
+        slotAction.textContent = "Tutup slot";
+        slotAction.setAttribute("aria-label", `Tutup slot ${t.short}`);
+        slotAction.onclick = () => closeSlot(t.key);
+      } else if (slotKeys.length < 2) {
+        slotAction.textContent = "Tampilkan di samping";
+        slotAction.setAttribute("aria-label", `Tampilkan ${t.short} di samping`);
+        slotAction.onclick = () => showBeside(t, targets);
+      }
+      if (slotAction.textContent) wrap.append(slotAction);
+    }
     // Only emulators and Simulators can be stopped; physical phones never show this.
     const stopRequest = t.kind === "ios" ? ["/sims/shutdown", { udid: t.id }]
       : /^emulator-\d+$/.test(t.id) ? ["/avds/stop", { serial: t.id }] : null;
@@ -1287,8 +1305,15 @@ if (embedKey) {
 if (!slotKeys.length) loadTargets().catch((e) => setStatus(e.message, true));
 initLocks().catch(() => {});
 
-function mountSlots(keys) {
+function mountSlots(keys, remember = false) {
   slotKeys = keys;
+  $("switchName").textContent = "2 devices";
+  $("switchDot").hidden = true;
+  $("switchKind").hidden = true;
+  $("deviceSwitch").title = "Switch or close a device slot";
+  if (remember) {
+    try { localStorage.setItem("mobile-pane.slots", JSON.stringify(keys)); } catch {}
+  }
   document.documentElement.classList.add("slots");
   let selectedKey = slotKeys[0];
   const selectSlot = (key) => {
@@ -1318,16 +1343,46 @@ function mountSlots(keys) {
   selectSlot(selectedKey);
 }
 
+function showBeside(target, targets) {
+  if (lockForTarget(target)) return;
+  const primary = current?.key && current.key !== target.key
+    ? current.key
+    : targets.find((item) => item.ready && item.key !== target.key && !lockForTarget(item))?.key;
+  if (!primary || !targets.some((item) => item.key === primary && item.ready && !lockForTarget(item))) return;
+  stop();
+  mountSlots([primary, target.key], true);
+  runningSig = "";
+  renderRunning(targets, primary);
+}
+
+function closeSlot(key) {
+  if (!slotKeys.includes(key)) return;
+  const keep = slotKeys.find((item) => item !== key);
+  slotKeys = [];
+  document.documentElement.classList.remove("slots");
+  try { localStorage.removeItem("mobile-pane.slots"); } catch {}
+  runningSig = "";
+  loadTargets(keep).catch((e) => setStatus(e.message, true));
+}
+
 async function showLockedDevices() {
-  if (embedKey || slotKeys.length || !projectPath) return;
+  if (embedKey || slotKeys.length) return;
   const owned = Object.entries(locks).filter(([, lock]) => lock.mine).slice(0, 2);
-  if (owned.length < 2) return;
   const [devices, sims] = await Promise.all([fetch("/devices").then((r) => r.json()), fetch("/sims").then((r) => r.json())]);
   const targets = toTargets(devices, sims);
-  const keys = owned.map(([id]) => targets.find((target) => target.id === id || target.key === id)?.key);
-  if (keys.length !== 2 || keys.some((key) => !key)) return;
-  stop();
-  mountSlots(keys);
+  if (owned.length === 2) {
+    const keys = owned.map(([id]) => targets.find((target) => target.id === id || target.key === id)?.key);
+    if (keys.some((key) => !key)) return;
+    stop();
+    mountSlots(keys);
+    return;
+  }
+  let remembered = [];
+  try { remembered = JSON.parse(localStorage.getItem("mobile-pane.slots") || "[]"); } catch {}
+  if (remembered.length === 2 && remembered.every((key) => targets.some((target) => target.key === key && target.ready && !lockForTarget(target)))) {
+    stop();
+    mountSlots(remembered);
+  }
 }
 </script>
 </body>
