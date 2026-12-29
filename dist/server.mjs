@@ -11,7 +11,7 @@ import { listSims, bootSim, shutdownSim, startSimStream, ALLOWED_INPUT_TAGS } fr
 import { grpcEndpoint, startGrpcStream } from "./emulator-grpc.mjs";
 import { wifiState, connectPhone, startQr, cancelQr, restartAdb } from "./wifi.mjs";
 import { detectProject, listVariants, recentProjects, rememberProject } from "./project.mjs";
-import { startRun, stopRun, reloadRun, runState, installFlutter, runningSerial } from "./runner.mjs";
+import { startRun, stopRun, reloadRun, runState, installFlutter, runningSerials } from "./runner.mjs";
 import { STALE_MS, projectOf, sweep } from "./device-lock.mjs";
 import { getSettings, saveSettings, shutdownDevice } from "./idle-shutdown.mjs";
 
@@ -41,6 +41,13 @@ const MAX_BUFFERED = 2 << 20;
 // Control message types a viewer may send (see public/control.js); everything else is dropped.
 const ALLOWED_CONTROL = new Set([0, 1, 2, 3, 9]);
 const MAX_CONTROL_BYTES = 256 * 1024;
+const RUN_SERIAL = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+function requestRunSerial(value) {
+  if (value === undefined) return { ok: true, serial: undefined };
+  if (typeof value !== "string" || !RUN_SERIAL.test(value.trim())) return { ok: false };
+  return { ok: true, serial: value.trim() };
+}
 
 // ---- shared Android streams ---------------------------------------------------
 // One device session serves every viewer of that device (a second pane, a remote viewer, Bench).
@@ -491,7 +498,15 @@ const server = createServer(async (request, response) => {
       }
     }
     if (url.pathname === "/run/stop" && request.method === "POST") {
-      await stopRun();
+      let body;
+      try {
+        body = JSON.parse(await readBody(request));
+      } catch {
+        return json(response, 400, { error: "Invalid JSON body" });
+      }
+      const requested = requestRunSerial(body?.serial);
+      if (!requested.ok) return json(response, 400, { error: "Missing or invalid device serial" });
+      await stopRun(requested.serial);
       return json(response, 200, { ok: true });
     }
     if (url.pathname === "/run/reload" && request.method === "POST") {
@@ -502,7 +517,9 @@ const server = createServer(async (request, response) => {
         return json(response, 400, { error: "Invalid JSON body" });
       }
       try {
-        await reloadRun(Boolean(body?.full));
+        const requested = requestRunSerial(body?.serial);
+        if (!requested.ok) return json(response, 400, { error: "Missing or invalid device serial" });
+        await reloadRun(Boolean(body?.full), requested.serial);
         return json(response, 200, { ok: true });
       } catch (err) {
         return json(response, 400, { error: err.message });
@@ -510,7 +527,9 @@ const server = createServer(async (request, response) => {
     }
     if (url.pathname === "/run/state") {
       const since = Number(url.searchParams.get("since")) || 0;
-      return json(response, 200, runState(since));
+      const requested = requestRunSerial(url.searchParams.has("serial") ? url.searchParams.get("serial") : undefined);
+      if (!requested.ok) return json(response, 400, { error: "Missing or invalid device serial" });
+      return json(response, 200, runState(since, requested.serial));
     }
     if (url.pathname === "/run/install-flutter" && request.method === "POST") {
       await mkdir(DATA_DIR, { recursive: true });
@@ -585,6 +604,6 @@ server.on("upgrade", (request, socket) => {
 
 // Locks of owners that never released go stale after 3 minutes with nobody to notice: look every 30 s.
 setInterval(() => {
-  getSettings(DATA_DIR).then((s) => s.shutdownIdle && sweep(DATA_DIR, shutdownDevice, (id) => id === runningSerial())).catch(() => {});
+  getSettings(DATA_DIR).then((s) => s.shutdownIdle && sweep(DATA_DIR, shutdownDevice, (id) => runningSerials().includes(id))).catch(() => {});
 }, 30000).unref?.(); // a failed sweep just tries again in 30 s
 server.listen(port, "127.0.0.1", () => console.log(`mobile-pane on http://127.0.0.1:${port}`));
