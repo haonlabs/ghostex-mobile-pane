@@ -56,6 +56,7 @@ if (slotKeys.length === 2) document.documentElement.classList.add("slots");
   html.slots header, html.slots #statusStrip, html.slots #runPanel { display: none; }
   html.slots #stage { grid-template-columns: repeat(2, minmax(0, 1fr)); place-items: stretch; gap: 1px; background: var(--line); }
   html.slots #stage iframe { width: 100%; height: 100%; min-width: 0; border: 0; background: var(--bg); }
+  html.slots #stage iframe[aria-current="true"] { outline: 2px solid var(--focus); outline-offset: -2px; }
   /* Device frame. Our own for every device: the streams carry only the screen (headless emulator,
      simulator framebuffer), never an emulator skin. .device is fitted into the stage with container
      units; its aspect ratio (--ar), bezel and radii come from layoutDevice(). */
@@ -203,6 +204,7 @@ if (slotKeys.length === 2) document.documentElement.classList.add("slots");
   html.embed #embedCaption .id { flex: 0 0 auto; max-width: 10ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px/1 ui-monospace, monospace; font-variant-numeric: tabular-nums; color: var(--muted); }
   html.embed #embedCaption .kbd { display: none; flex: none; color: var(--focus); }
   html.embed #embedCaption .kbd svg.i { width: 14px; height: 14px; display: block; }
+  html.embed #embedSelected { flex: none; font-size: 11px; font-weight: 600; }
   html.embed body.typing #embedCaption .name { font-weight: 600; }
   html.embed body.typing #embedCaption .kbd { display: inline-flex; }
   html.embed #keys .btn.icon { width: 24px; height: 24px; }
@@ -241,6 +243,7 @@ if (slotKeys.length === 2) document.documentElement.classList.add("slots");
     <span class="kbd" title="Keyboard input active" aria-hidden="true"><svg class="i"><use href="#i-kbd"/></svg></span>
     <span class="name" id="embedName"></span>
     <span class="id" id="embedId" hidden></span>
+    <span id="embedSelected" hidden>Selected</span>
   </div>
   <button id="deviceSwitch" class="btn" popovertarget="devicesPanel" title="Switch or start a device">
     <span class="dot" id="switchDot" hidden></span>
@@ -429,6 +432,13 @@ function setEmbedCaption(name, id, title) {
   $("embedId").textContent = id;
   $("embedId").hidden = !id;
   $("embedCaption").title = title;
+}
+
+function setSlotSelected(selected) {
+  const marker = $("embedSelected");
+  if (!marker) return;
+  marker.hidden = !selected;
+  $("embedCaption").setAttribute("aria-label", `${$("embedName").textContent}${selected ? ", selected device" : ""}`);
 }
 
 async function loadTargets(preferKey) {
@@ -1215,15 +1225,41 @@ document.addEventListener("visibilitychange", () => worker?.postMessage({ type: 
 if (embedKey) {
   $("embedCaption").hidden = false;
   setEmbedCaption(embedKey.replace(/^(?:android|ios):/, ""), "", embedKey);
+  window.addEventListener("message", ({ data, origin, source }) => {
+    if (origin !== location.origin || source !== parent) return;
+    if (data?.type === "mobile-pane-slot-selected" && data.key === embedKey) setSlotSelected(true);
+    if (data?.type === "mobile-pane-slot-selected" && data.key !== embedKey) setSlotSelected(false);
+  });
+  document.addEventListener("focusin", () => parent.postMessage({ type: "mobile-pane-slot-focus", key: embedKey }, location.origin));
+  document.addEventListener("pointerdown", () => parent.postMessage({ type: "mobile-pane-slot-focus", key: embedKey }, location.origin));
   setStatus("Connecting…");
 } else if (slotKeys.length === 2) {
+  let selectedKey = slotKeys[0];
+  const selectSlot = (key) => {
+    selectedKey = key;
+    for (const frame of stage.querySelectorAll("iframe")) {
+      const frameKey = new URL(frame.src).searchParams.get("embed");
+      const selected = frameKey === key;
+      frame.setAttribute("aria-current", String(selected));
+      frame.title = `Device ${frameKey.replace(/^(?:android|ios):/, "")}${selected ? ", selected" : ""}`;
+      frame.contentWindow?.postMessage({ type: "mobile-pane-slot-selected", key }, location.origin);
+    }
+    window.dispatchEvent(new CustomEvent("mobile-pane-target-change", { detail: { key } }));
+  };
+  window.addEventListener("message", ({ data, source, origin }) => {
+    if (origin === location.origin && data?.type === "mobile-pane-slot-focus" && slotKeys.includes(data.key)
+      && [...stage.querySelectorAll("iframe")].some((frame) => frame.contentWindow === source)) selectSlot(data.key);
+  });
   for (const key of slotKeys) {
     const frame = document.createElement("iframe");
     const params = new URLSearchParams({ embed: key });
     frame.title = `Device ${key.replace(/^(?:android|ios):/, "")}`;
     frame.src = `/?${params}`;
+    frame.addEventListener("focus", () => selectSlot(key));
+    frame.addEventListener("load", () => selectSlot(selectedKey));
     stage.append(frame);
   }
+  selectSlot(selectedKey);
 } else {
   initRun({ getTarget: () => current });
 }

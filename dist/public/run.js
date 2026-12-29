@@ -83,6 +83,7 @@ export function initRun({ getTarget }) {
   let pickedByHand = Boolean(rememberedPath);
 
   let job = null; // Run state's job
+  let activeTargetKey = null;
   let lastJobId = null;
   let viewSerial = null;
   let since = 0;
@@ -95,11 +96,12 @@ export function initRun({ getTarget }) {
   const refreshedInstallJobs = new Set(); // install jobs whose project has been re-read
 
   const isActive = (j) => Boolean(j) && ACTIVE_PHASES.has(j.phase);
+  const selectedTarget = () => activeTargetKey == null ? getTarget?.() ?? null : getTarget?.(activeTargetKey) ?? null;
   const androidTarget = () => {
-    const target = getTarget?.() ?? null;
+    const target = selectedTarget();
     return target?.kind === "android" ? target : null;
   };
-  const selectedSerial = () => getTarget?.()?.id ?? null;
+  const selectedSerial = () => selectedTarget()?.id ?? null;
   const pinnedMissing = () => Boolean(project?.flutterSdk?.pinned && !project.flutterSdk.installed);
 
   // ---- skeleton ----------------------------------------------------------------
@@ -255,7 +257,7 @@ export function initRun({ getTarget }) {
   }
 
   function deviceLabel(serial) {
-    const target = getTarget?.() ?? null;
+    const target = selectedTarget();
     if (target && (!serial || target.id === serial)) return target.label;
     return serial || "this device";
   }
@@ -433,7 +435,7 @@ export function initRun({ getTarget }) {
 
   function renderControls() {
     syncHeight();
-    const target = getTarget?.() ?? null;
+    const target = selectedTarget();
     const android = target?.kind === "android";
     const missing = pinnedMissing();
 
@@ -801,6 +803,11 @@ export function initRun({ getTarget }) {
   restartButton.addEventListener("click", () => reloadRun(true));
   installButton.addEventListener("click", installFlutter);
   clearButton.addEventListener("click", clearLogView);
+  window.addEventListener("mobile-pane-target-change", ({ detail }) => {
+    activeTargetKey = detail?.key ?? null;
+    renderControls();
+    startPolling();
+  });
 
   // A project typed into the field (or picked from the datalist) still needs Open.
   setCollapsed(collapsed, { persist: false });
