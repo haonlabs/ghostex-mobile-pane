@@ -1,7 +1,7 @@
 // Mobile Pane server: serves the viewer, lists devices and streams scrcpy H.264 over WebSocket.
 // Also serves the capability probe (/probe.html) for checking other machines.
 import { createServer } from "node:http";
-import { readFile, readdir, realpath, stat, writeFile, mkdir } from "node:fs/promises";
+import { readFile, realpath, stat, writeFile, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +12,7 @@ import { grpcEndpoint, startGrpcStream } from "./emulator-grpc.mjs";
 import { wifiState, connectPhone, startQr, cancelQr, restartAdb } from "./wifi.mjs";
 import { detectProject, listVariants, recentProjects, rememberProject } from "./project.mjs";
 import { startRun, stopRun, reloadRun, runState, installFlutter, runningSerials } from "./runner.mjs";
-import { STALE_MS, projectOf, sweep } from "./device-lock.mjs";
+import { holders, projectOf, sweep } from "./device-lock.mjs";
 import { getSettings, saveSettings, shutdownDevice } from "./idle-shutdown.mjs";
 
 const port = Number.parseInt(process.argv[2] ?? "", 10);
@@ -392,26 +392,8 @@ async function resolveLockOwner(raw) {
 }
 
 async function listLocks(pathParam) {
-  const dir = join(DATA_DIR, "locks");
-  const locks = [];
-  for (const name of await readdir(dir).catch(() => [])) {
-    if (!name.endsWith(".json")) continue;
-    let lock = null;
-    try {
-      lock = JSON.parse(await readFile(join(dir, name), "utf8"));
-    } catch {
-      continue;
-    }
-    if (typeof lock?.device !== "string" || !lock.device || typeof lock.project?.id !== "string" || typeof lock.project?.name !== "string") continue;
-    if (lock.project.id === "(idle sweep)" || !Number.isFinite(lock.used) || Date.now() - lock.used >= STALE_MS) continue;
-    locks.push(lock);
-  }
-  const owner = locks.length ? await resolveLockOwner(pathParam) : null;
-  const out = Object.create(null);
-  for (const lock of locks) {
-    out[lock.device] = { project: lock.project.name, since: lock.since ?? null, mine: Boolean(owner && lock.project.id === owner.id) };
-  }
-  return out;
+  const owner = await resolveLockOwner(pathParam);
+  return Object.fromEntries(Object.entries(await holders(DATA_DIR, owner)).filter(([, lock]) => lock.project !== "(idle sweep)"));
 }
 
 const server = createServer(async (request, response) => {
