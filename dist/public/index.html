@@ -351,6 +351,11 @@ async function initLocks() {
     const response = await fetch(`/locks?${params}`);
     if (response.ok) {
       locks = await response.json();
+      if (current && lockForTarget(current)) {
+        const lock = lockForTarget(current);
+        stop();
+        setStatus(`Dipakai ${lock.project}`, true);
+      }
       await showLockedDevices();
     }
   };
@@ -388,12 +393,18 @@ function toTargets(devices, sims) {
   ];
 }
 
+function lockForTarget(target) {
+  if (!projectPath) return null;
+  const lock = locks[target.id] ?? locks[target.key];
+  return lock && !lock.mine ? lock : null;
+}
+
 /** The Running section of the switcher menu: click a ready row to show that device.
     Emulators and Simulators get their own Stop, which must not switch to that device. */
 let runningSig = "";
 function renderRunning(targets, shownKey) {
   // The panel polls every second; rebuilding identical rows would swallow clicks mid-press.
-  const sig = JSON.stringify([targets, shownKey]);
+  const sig = JSON.stringify([targets, shownKey, targets.map(lockForTarget)]);
   if (sig === runningSig) return;
   runningSig = sig;
   if (!targets.length) {
@@ -406,10 +417,11 @@ function renderRunning(targets, shownKey) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = `row run${t.key === shownKey ? " sel" : ""}`;
-    button.disabled = !t.ready;
+    const lock = lockForTarget(t);
+    button.disabled = !t.ready || Boolean(lock);
     const name = Object.assign(document.createElement("span"), { className: "name", textContent: t.short });
     name.append(Object.assign(document.createElement("small"), {
-      textContent: `${t.kind === "ios" ? "iOS" : "Android"} · ${t.ready ? (t.key === shownKey ? "showing" : "running") : t.note}`,
+      textContent: lock ? `Dipakai ${lock.project}` : `${t.kind === "ios" ? "iOS" : "Android"} · ${t.ready ? (t.key === shownKey ? "showing" : "running") : t.note}`,
     }));
     button.append(Object.assign(document.createElement("span"), { className: "dot" }), name);
     if (t.ready) button.onclick = () => {
@@ -479,6 +491,13 @@ async function loadTargets(preferKey) {
       setStatus(`Device ${embedKey} is not connected.`, true);
       return;
     }
+    const lock = lockForTarget(target);
+    if (lock) {
+      stop();
+      setEmbedCaption(target.short ?? target.label, embedBadge(target), target.label);
+      setStatus(`Dipakai ${lock.project}`, true);
+      return;
+    }
     if (!target.ready) {
       stop();
       setEmbedCaption(target.short ?? target.label, embedBadge(target), target.label);
@@ -492,7 +511,7 @@ async function loadTargets(preferKey) {
   const [devices, sims] = await Promise.all([fetch("/devices").then((r) => r.json()), fetch("/sims").then((r) => r.json())]);
   if (slotKeys.length === 2) return;
   const targets = toTargets(devices, sims);
-  const ready = targets.filter((t) => t.ready);
+  const ready = targets.filter((t) => t.ready && !lockForTarget(t));
   const pick = ready.find((t) => t.key === preferKey) ?? ready.find((t) => t.key === current?.key) ?? ready[0];
   renderRunning(targets, pick?.key);
   if (!ready.length) {
