@@ -126,6 +126,13 @@
   #wifiToggle:hover { background: color-mix(in srgb, var(--focus) 10%, transparent); }
   #wifiToggle[aria-expanded="true"] { color: var(--muted); }
   #wifiBlock { border-top: 1px solid var(--line); }
+  #devicesPanel .adbRow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 6px; border-top: 1px solid var(--line); }
+  #devicesPanel .adbRow .btn { height: 26px; font-size: 12px; }
+  #devicesPanel .adbRow .btn[hidden] { display: none; }
+  #devicesPanel .adbRow .btn.danger { border-color: var(--bad); color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); }
+  #devicesPanel .adbRow .btn:disabled { opacity: 0.55; }
+  #devicesPanel .adbNote { flex: 1 1 160px; min-width: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  #devicesPanel .adbNote.error { color: var(--bad); }
   /* ===== Button redesign · piece 4: ⋯ menu ================================= */
   #moreMenu { position: fixed; inset: 44px 8px auto auto; margin: 0; width: 260px; padding: 6px; background: var(--glass-strong); backdrop-filter: blur(16px); color: var(--fg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.25); }
   #moreMenu button { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: auto; padding: 6px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; }
@@ -282,6 +289,11 @@
     </form>
     <p id="wifiError" class="error" role="alert" hidden></p>
     <div id="wifiList"></div>
+  </div>
+  <div class="adbRow" id="adbRow">
+    <button id="restartAdb" type="button" class="btn">Restart adb</button>
+    <button id="restartAdbCancel" type="button" class="btn" hidden>Cancel</button>
+    <span id="adbNote" class="adbNote" role="status">Fixes missing Android devices</span>
   </div>
   <label class="setting"><input type="checkbox" id="shutdownIdle"> Shut down emulators when a project is done</label>
 </div>
@@ -628,7 +640,15 @@ function renderPanel(avds, sims) {
 
 async function refreshPanel() {
   clearTimeout(panelTimer);
-  const [avds, sims, wifi, devices] = await Promise.all(["/avds", "/sims", "/wifi", "/devices"].map((p) => fetch(p).then((r) => r.json())));
+  const [avds, sims, wifi, devices, run] = await Promise.all([
+    ...["/avds", "/sims", "/wifi", "/devices"].map((p) => fetch(p).then((r) => r.json())),
+    fetch("/run/state?since=999999999").then((r) => (r.ok ? r.json() : null)).catch(() => null),
+  ]);
+  adbDisrupts = {
+    devices: devices.filter((d) => d.state === "device").length,
+    running: ACTIVE_RUN_PHASES.has(run?.job?.phase),
+  };
+  renderAdbRow();
   renderPanel(avds, sims);
   await renderWifi(wifi);
   renderRunning(toTargets(devices, sims), current?.key);
@@ -652,6 +672,80 @@ async function refreshPanel() {
 
 // ---- Android phones over Wi-Fi (wireless debugging; see wifi.mjs) -----------------
 
+const ACTIVE_RUN_PHASES = new Set(["building", "launching", "running", "stopping"]);
+let adbBusy = false;
+let adbConfirm = false;
+let adbDisrupts = { devices: 0, running: false };
+let adbMessage = null;
+
+function renderAdbRow() {
+  const btn = $("restartAdb");
+  const cancel = $("restartAdbCancel");
+  const note = $("adbNote");
+  const needsConfirm = adbDisrupts.devices > 0 || adbDisrupts.running || (current?.kind === "android" && !!worker);
+  if (!needsConfirm) adbConfirm = false;
+  btn.disabled = adbBusy;
+  btn.classList.toggle("danger", adbConfirm && !adbBusy);
+  btn.textContent = adbBusy ? "Restarting…" : adbConfirm ? "Confirm restart" : "Restart adb";
+  cancel.hidden = !adbConfirm || adbBusy;
+  if (adbBusy) {
+    note.className = "adbNote";
+    note.textContent = "Restarting local adb server…";
+  } else if (adbConfirm) {
+    note.className = "adbNote error";
+    note.textContent = adbDisrupts.running
+      ? "A Run job is active. Restarting drops all Android connections."
+      : `Briefly disconnects ${adbDisrupts.devices || 1} connected Android ${(adbDisrupts.devices || 1) === 1 ? "device" : "devices"}.`;
+  } else if (adbMessage) {
+    note.className = adbMessage.error ? "adbNote error" : "adbNote";
+    note.textContent = adbMessage.text;
+  } else {
+    note.className = "adbNote";
+    note.textContent = adbDisrupts.running
+      ? "Run is active · disconnects Android devices"
+      : needsConfirm
+        ? "Briefly disconnects Android devices"
+        : "Fixes missing Android devices";
+  }
+}
+
+async function restartAdbServer() {
+  if (adbBusy) return;
+  adbBusy = true;
+  adbConfirm = false;
+  adbMessage = null;
+  renderAdbRow();
+  try {
+    await postJson("/wifi/restart-adb", {});
+    wifiError(null);
+    await loadTargets();
+    await refreshPanel();
+    adbMessage = { text: "adb restarted.", error: false };
+  } catch (e) {
+    adbMessage = { text: e.message, error: true };
+    setStatus(e.message, true);
+    throw e;
+  } finally {
+    adbBusy = false;
+    renderAdbRow();
+  }
+}
+
+$("restartAdb").onclick = () => {
+  const needsConfirm = adbDisrupts.devices > 0 || adbDisrupts.running || (current?.kind === "android" && !!worker);
+  if (needsConfirm && !adbConfirm) {
+    adbConfirm = true;
+    adbMessage = null;
+    renderAdbRow();
+    return;
+  }
+  restartAdbServer().catch(() => {});
+};
+$("restartAdbCancel").onclick = () => {
+  adbConfirm = false;
+  renderAdbRow();
+};
+
 async function showPhone(serial) {
   $("devicesPanel").hidePopover();
   await loadTargets(`android:${serial}`);
@@ -666,9 +760,7 @@ function hintText(el, message) {
     b.disabled = true;
     b.textContent = "Restarting…";
     try {
-      await postJson("/wifi/restart-adb", {});
-      wifiError(null);
-      await refreshPanel();
+      await restartAdbServer();
     } catch (e) {
       wifiError(e.message);
     }
@@ -770,7 +862,16 @@ $("codeForm").onsubmit = async (e) => {
   }
 };
 
-$("devicesPanel").addEventListener("toggle", (e) => e.newState === "open" && refreshPanel().catch((err) => setStatus(err.message, true)));
+$("devicesPanel").addEventListener("toggle", (e) => {
+  if (e.newState === "open") {
+    adbConfirm = false;
+    adbMessage = null;
+    renderAdbRow();
+    refreshPanel().catch((err) => setStatus(err.message, true));
+  } else {
+    adbConfirm = false;
+  }
+});
 // "Add a phone over Wi-Fi…" unfolds the pairing block (QR, code, restart adb, phone list).
 $("wifiToggle").onclick = () => {
   $("wifiBlock").hidden = !$("wifiBlock").hidden;
