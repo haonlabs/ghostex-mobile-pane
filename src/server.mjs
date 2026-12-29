@@ -11,7 +11,7 @@ import { listSims, bootSim, shutdownSim, startSimStream, ALLOWED_INPUT_TAGS } fr
 import { grpcEndpoint, startGrpcStream } from "./emulator-grpc.mjs";
 import { wifiState, connectPhone, startQr, cancelQr, restartAdb } from "./wifi.mjs";
 import { detectProject, listVariants, recentProjects, rememberProject } from "./project.mjs";
-import { startRun, stopRun, reloadRun, runState, installFlutter, runningSerials } from "./runner.mjs";
+import { startRun, stopRun, reloadRun, runState, installFlutter, runningSerials, runPanePath } from "./runner.mjs";
 import { holders, projectOf, sweep } from "./device-lock.mjs";
 import { getSettings, saveSettings, shutdownDevice } from "./idle-shutdown.mjs";
 
@@ -384,16 +384,19 @@ async function resolveLockOwner(raw) {
   if (!raw || raw.length > 4096 || raw.includes("\0") || !isAbsolute(raw) || raw.split("/").includes("..")) return null;
   try {
     if (!(await stat(raw)).isDirectory()) return null;
+    const path = await realpath(raw);
     // Pane identifies by project path, never by the server process's session env.
-    return await projectOf(await realpath(raw), { session: null });
+    return { owner: await projectOf(path, { session: null }), path };
   } catch {
     return null;
   }
 }
 
 async function listLocks(pathParam) {
-  const owner = await resolveLockOwner(pathParam);
-  return Object.fromEntries(Object.entries(await holders(DATA_DIR, owner)).filter(([, lock]) => lock.project !== "(idle sweep)"));
+  const resolved = await resolveLockOwner(pathParam);
+  const locks = Object.fromEntries(Object.entries(await holders(DATA_DIR, resolved?.owner ?? null)).filter(([, lock]) => lock.project !== "(idle sweep)"));
+  if (resolved) for (const [serial, lock] of Object.entries(locks)) if (runPanePath(serial) === resolved.path) lock.mine = true;
+  return locks;
 }
 
 const server = createServer(async (request, response) => {
