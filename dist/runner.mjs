@@ -282,7 +282,7 @@ async function holdDevice(job, owner, dataDir) {
     return false;
   }
   job.lock = lock;
-  lock.beat = setInterval(() => ["building", "launching"].includes(job.phase) && touch(), 60000);
+  lock.beat = setInterval(() => ["building", "launching", "running"].includes(job.phase) && touch(), 60000);
   lock.beat.unref?.();
   lock.touch = touch;
   return true;
