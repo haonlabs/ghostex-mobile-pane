@@ -4,7 +4,7 @@
 import { execFile } from "node:child_process";
 import { mkdir, access, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { androidSdk, listDevices, run, displayRotation } from "./android.mjs";
+import { androidSdk, listDevices, run, displayRotation, deviceLockId } from "./android.mjs";
 import { listSims, simInput, simAccessibility, simPasteboard } from "./ios.mjs";
 import { iosSwipeHome } from "./public/control.js";
 import { acquire, holders, projectOf, release as freeLocks } from "./device-lock.mjs";
@@ -115,21 +115,28 @@ function matchDevice(list, device) {
 
 /** `device` may be a serial, udid or (part of) a name; without it, the caller's held device or the only free ready one. */
 async function target(device, dataDir) {
-  const ready = (await settled(await listedDevices())).filter((d) => d.state === "ready");
+  const listed = (await settled(await listedDevices())).filter((d) => d.state === "ready");
   if (!device) {
-    if (!ready.length) throw new Error("no device is ready");
+    if (!listed.length) throw new Error("no device is ready");
+    // One phone on USB and Wi-Fi is two adb serials but one lock id; pick it once.
+    const byId = new Map();
+    for (const d of listed) {
+      const id = d.platform === "ios" ? d.device : await deviceLockId(d.device);
+      if (!byId.has(id)) byId.set(id, { ...d, lockId: id });
+    }
+    const ready = [...byId.values()];
     const locks = dataDir ? await holders(dataDir, await projectOf()) : {};
-    const held = ready.filter((d) => locks[d.device]?.mine);
+    const held = ready.filter((d) => locks[d.lockId]?.mine);
     if (held.length === 1) return held[0];
     if (held.length > 1) throw new Error(`this project holds ${held.length} devices, pass "device": ${held.map((d) => d.device).join(", ")}`);
-    const free = ready.filter((d) => !locks[d.device]);
+    const free = ready.filter((d) => !locks[d.lockId]);
     if (free.length === 1) return free[0];
     if (free.length > 1) throw new Error(`several devices are ready, pass "device": ${free.map((d) => d.device).join(", ")}`);
     // One ready device held by another project: return it so write actions wait on its lock.
     if (ready.length === 1) return ready[0];
-    throw new Error(`all ready devices are in use by other projects, pass "device": ${ready.map((d) => `${d.device} (${locks[d.device].project})`).join(", ")}`);
+    throw new Error(`all ready devices are in use by other projects, pass "device": ${ready.map((d) => `${d.device} (${locks[d.lockId].project})`).join(", ")}`);
   }
-  const t = matchDevice(ready, device);
+  const t = matchDevice(listed, device);
   if (!t) throw new Error(`no ready device matches ${device}`);
   return t;
 }

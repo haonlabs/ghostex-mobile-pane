@@ -25,6 +25,8 @@ const script = async (name, body) => {
 await script("adb", `case "$*" in
 "devices -l") cat "${devicesFile}";;
 *"wm size") printf 'Physical size: 1080x2400\\n';;
+*"usb-phone shell getprop ro.serialno"*) printf 'PHONE1\\n';;
+*"wifi-phone shell getprop ro.serialno"*) printf 'PHONE1\\n';;
 *"dumpsys window displays") printf 'mRotation=%s\\n' "$(cat ${rotation})";;
 *"input swipe"*) printf '%s\\n' "$*" >> "${log}";;
 *"keyevent 3") exec sleep 60;;
@@ -124,5 +126,19 @@ assert.deepEqual((await call(repo, "S1:P1:A", "release", { device: "fake-1" })).
 assert.equal((await call(repo, "S1:P1:A", "key", { ...back, wait: 0 })).ok, true);
 assert.deepEqual((await call(repo, "S1:P1:A", "release")).released, ["emulator-5554"]);
 assert.match((await call(repo, "S1:P1:A", "key", { ...back, wait: 0 })).error, /several devices are ready, pass "device":/);
+
+// one phone on USB and Wi-Fi is one device when picking and when counting held locks
+await writeFile(devicesFile, "List of devices attached\nusb-phone device model:Phone\nwifi-phone device model:Phone\n");
+assert.equal((await call(repo, "S1:P1:A", "key", back)).ok, true);
+const seenOne = await call(repo, "S1:P1:A", "devices");
+assert.equal(seenOne.find((d) => d.device === "usb-phone").lock.mine, true);
+assert.equal(seenOne.find((d) => d.device === "wifi-phone").lock.mine, true);
+const again = await call(repo, "S1:P1:A", "key", { ...back, wait: 0 });
+assert.equal(again.ok, true, JSON.stringify(again));
+assert.ok(again.ms < 5000, `waited ${again.ms} ms on its own lock`);
+assert.match((await call(other, "S1:P1:B", "key", { ...back, wait: 0 })).error, /busy: in use by project repo/);
+assert.deepEqual((await call(repo, "S1:P1:A", "release")).released, ["PHONE1"]);
+assert.equal((await call(other, "S1:P1:B", "key", back)).ok, true);
+assert.deepEqual((await call(other, "S1:P1:B", "release")).released, ["PHONE1"]);
 
 console.log("agent-check: ok");
