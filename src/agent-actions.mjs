@@ -77,8 +77,13 @@ export async function openPane() {
 }
 
 export async function release({ device }, dataDir) {
-  const t = device ? await target(device) : null;
-  return { released: await freeLocks(dataDir, await projectOf(), t?.device, await shutdownIfOn(dataDir)) };
+  const [owner, shutdown] = [await projectOf(), await shutdownIfOn(dataDir)];
+  if (!device) return { released: await freeLocks(dataDir, owner, null, shutdown) };
+  // Try the raw id first: a disconnected device is not listed, and must not match a live device by substring.
+  const released = await freeLocks(dataDir, owner, device, shutdown);
+  if (released.length) return { released };
+  const t = matchDevice(await listedDevices(), device);
+  return { released: t && t.device !== device ? await freeLocks(dataDir, owner, t.device, shutdown) : [] };
 }
 
 // A simulator booted before this process started reads "booting" until its quick bootstatus check
@@ -99,6 +104,15 @@ async function listedDevices() {
   ];
 }
 
+function matchDevice(list, device) {
+  const exact = list.find((d) => d.device === device);
+  if (exact) return exact;
+  const q = String(device).toLowerCase();
+  const matches = list.filter((d) => d.name.toLowerCase().includes(q));
+  if (matches.length > 1) throw new Error(`several devices match ${device}, pass an id: ${matches.map((d) => `${d.device} (${d.name})`).join(", ")}`);
+  return matches[0] ?? null;
+}
+
 /** `device` may be a serial, udid or (part of) a name; without it, the only ready device. */
 async function target(device) {
   const ready = (await settled(await listedDevices())).filter((d) => d.state === "ready");
@@ -106,7 +120,7 @@ async function target(device) {
     if (ready.length === 1) return ready[0];
     throw new Error(ready.length ? `several devices are ready, pass "device": ${ready.map((d) => d.device).join(", ")}` : "no device is ready");
   }
-  const t = ready.find((d) => d.device === device) ?? ready.find((d) => d.name.toLowerCase().includes(String(device).toLowerCase()));
+  const t = matchDevice(ready, device);
   if (!t) throw new Error(`no ready device matches ${device}`);
   return t;
 }
