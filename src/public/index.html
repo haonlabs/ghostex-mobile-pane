@@ -6,7 +6,7 @@
 <title>Mobile Pane</title>
 <script>
 const pageParams = new URLSearchParams(location.search);
-const slotKeys = pageParams.getAll("slot").slice(0, 2).map((key) => key.trim()).filter(Boolean);
+let slotKeys = pageParams.getAll("slot").slice(0, 2).map((key) => key.trim()).filter(Boolean);
 if (pageParams.get("embed")?.trim()) document.documentElement.classList.add("embed");
 if (slotKeys.length === 2) document.documentElement.classList.add("slots");
 </script>
@@ -349,7 +349,10 @@ async function initLocks() {
   const refresh = async () => {
     const params = new URLSearchParams({ path: projectPath ?? "" });
     const response = await fetch(`/locks?${params}`);
-    if (response.ok) locks = await response.json();
+    if (response.ok) {
+      locks = await response.json();
+      await showLockedDevices();
+    }
   };
   if (bridge?.context) {
     projectPath = String((await bridge.context().catch(() => null))?.project?.path ?? "").trim() || null;
@@ -485,7 +488,9 @@ async function loadTargets(preferKey) {
     if (target.key !== current?.key || !worker) start(target);
     return;
   }
+  if (slotKeys.length === 2) return;
   const [devices, sims] = await Promise.all([fetch("/devices").then((r) => r.json()), fetch("/sims").then((r) => r.json())]);
+  if (slotKeys.length === 2) return;
   const targets = toTargets(devices, sims);
   const ready = targets.filter((t) => t.ready);
   const pick = ready.find((t) => t.key === preferKey) ?? ready.find((t) => t.key === current?.key) ?? ready[0];
@@ -1256,6 +1261,16 @@ if (embedKey) {
   document.addEventListener("pointerdown", () => parent.postMessage({ type: "mobile-pane-slot-focus", key: embedKey }, location.origin));
   setStatus("Connecting…");
 } else if (slotKeys.length === 2) {
+  mountSlots(slotKeys);
+} else {
+  initRun({ getTarget: () => current });
+}
+if (!slotKeys.length) loadTargets().catch((e) => setStatus(e.message, true));
+initLocks().catch(() => {});
+
+function mountSlots(keys) {
+  slotKeys = keys;
+  document.documentElement.classList.add("slots");
   let selectedKey = slotKeys[0];
   const selectSlot = (key) => {
     selectedKey = key;
@@ -1282,11 +1297,19 @@ if (embedKey) {
     stage.append(frame);
   }
   selectSlot(selectedKey);
-} else {
-  initRun({ getTarget: () => current });
 }
-if (!slotKeys.length) loadTargets().catch((e) => setStatus(e.message, true));
-initLocks().catch(() => {});
+
+async function showLockedDevices() {
+  if (embedKey || slotKeys.length || !projectPath) return;
+  const owned = Object.entries(locks).filter(([, lock]) => lock.mine).slice(0, 2);
+  if (owned.length < 2) return;
+  const [devices, sims] = await Promise.all([fetch("/devices").then((r) => r.json()), fetch("/sims").then((r) => r.json())]);
+  const targets = toTargets(devices, sims);
+  const keys = owned.map(([id]) => targets.find((target) => target.id === id || target.key === id)?.key);
+  if (keys.length !== 2 || keys.some((key) => !key)) return;
+  stop();
+  mountSlots(keys);
+}
 </script>
 </body>
 </html>
