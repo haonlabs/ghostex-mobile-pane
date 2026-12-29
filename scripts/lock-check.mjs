@@ -1,11 +1,24 @@
 // node scripts/lock-check.mjs: the device lock's rules, against a temp data dir. Exits non-zero on failure.
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, unlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, unlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquire, holders, release, sweep } from "../src/device-lock.mjs";
+import { acquire, holders, refresh, release, sweep } from "../src/device-lock.mjs";
 
 const dir = await mkdtemp(join(tmpdir(), "lock-check-"));
+const sdk = join(dir, "sdk");
+const adb = join(sdk, "platform-tools", "adb");
+await mkdir(join(sdk, "platform-tools"), { recursive: true });
+await writeFile(adb, `#!/usr/bin/env node
+import { existsSync, writeFileSync } from "node:fs";
+const serial = process.argv[2] === "-s" ? process.argv[3] : "";
+const marker = ${JSON.stringify(join(dir, "getprop-once"))};
+if (serial === "alias-usb" || serial === "alias-wifi") process.stdout.write("PHONE-REAL\\n");
+if (serial === "transient" && !existsSync(marker)) { writeFileSync(marker, ""); process.exit(1); }
+if (serial === "transient") process.stdout.write("PHONE-REAL\\n");
+`);
+await chmod(adb, 0o755);
+process.env.ANDROID_HOME = sdk;
 const A = { id: "/repo/a", name: "a" }, A2 = { ...A, session: "other-agent" }, B = { id: "/repo/b", name: "b" };
 const fast = { poll: 20 };
 
@@ -256,5 +269,31 @@ await release(dir, B, EMU2);
 await assert.rejects(acquire(dir, EMU2, B, { ...fast, wait: 0 }), /is busy: in use by project a since \d{4}-/);
 assert.equal(await acquire(dir, EMU2, A, { ...fast, wait: 0 }), true);
 await clear();
+
+// Wi-Fi aliases share the hardware lock id; a failed getprop keeps its first id stable.
+const { deviceLockId } = await import("../src/android.mjs");
+assert.equal(await deviceLockId("alias-usb"), "PHONE-REAL");
+assert.equal(await deviceLockId("alias-wifi"), "PHONE-REAL");
+assert.equal(await deviceLockId("transient"), "transient");
+assert.equal(await deviceLockId("transient"), "transient");
+
+// A Run heartbeat touches only its own lock; agent release leaves Run locks for Stop to clear.
+await clear();
+assert.equal(await acquire(dir, PH1, A, { ...fast, wait: 0, run: true }), true);
+assert.equal(await acquire(dir, PH2, A, { ...fast, wait: 0 }), true);
+await age(PH1, 2 * 60 * 1000);
+await age(PH2, 2 * 60 * 1000);
+const beforeRun = (await readLock(PH1)).used;
+const beforeAgent = (await readLock(PH2)).used;
+assert.equal(await refresh(dir, PH1, A), true);
+assert.ok((await readLock(PH1)).used > beforeRun);
+assert.equal((await readLock(PH2)).used, beforeAgent);
+assert.deepEqual(await release(dir, A), [PH2]);
+assert.ok(await readLock(PH1));
+assert.deepEqual(await release(dir, A, PH1, undefined, { run: true }), [PH1]);
+
+// A disconnected Wi-Fi alias can still release its canonical lock by stored adb serial.
+await writeFile(lockPath("PHONE-REAL"), JSON.stringify({ device: "PHONE-REAL", serial: "offline-wifi", project: A, session: null, since, used: Date.now() }));
+assert.deepEqual(await release(dir, A, "offline-wifi"), ["PHONE-REAL"]);
 
 console.log("lock-check: ok");

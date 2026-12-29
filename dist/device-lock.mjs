@@ -126,13 +126,13 @@ function effectiveOwner(locks, owner) {
 }
 
 /** Creates the lock file complete or not at all: write a temp file, then hard-link it into place (fails if it exists). */
-async function create(dataDir, device, owner, since, used = Date.now(), serial = device) {
+async function create(dataDir, device, owner, since, used = Date.now(), serial = device, run = false) {
   await mkdir(dirOf(dataDir), { recursive: true });
   const path = fileOf(dataDir, device);
   const tmp = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}`;
   const project = { id: owner.id, name: owner.name, ...(owner.inGit !== undefined ? { inGit: owner.inGit } : {}) };
   const sessions = owner.session ? [owner.session] : [];
-  await writeFile(tmp, JSON.stringify({ device, serial, project, session: owner.session ?? null, sessions, since, used }));
+  await writeFile(tmp, JSON.stringify({ device, serial, project, session: owner.session ?? null, sessions, since, used, ...(run ? { run: true } : {}) }));
   try {
     await link(tmp, path);
     return true;
@@ -159,7 +159,7 @@ export async function acquire(dataDir, device, owner, opts = {}) {
   }
 }
 
-async function take(dataDir, device, owner, marker, { wait = WAIT_S, onWait, cancelled, stale = STALE_MS, poll = POLL_MS }, serial = device) {
+async function take(dataDir, device, owner, marker, { wait = WAIT_S, onWait, cancelled, stale = STALE_MS, poll = POLL_MS, run: runLock = false }, serial = device) {
   // NaN would never reach the deadline.
   if (typeof wait !== "number" || !Number.isFinite(wait) || wait < 0) throw new Error("wait must be a number of seconds, 0 or more");
   const limit = Math.min(wait, WAIT_S);
@@ -188,7 +188,7 @@ async function take(dataDir, device, owner, marker, { wait = WAIT_S, onWait, can
 
       if (current && !isSweeper(current.project) && mine(current, effective)) {
         const sessions = [...new Set([...(current.sessions ?? []), ...(current.session ? [current.session] : []), ...(effective.session ? [effective.session] : [])])];
-        await writeLock(dataDir, device, { ...current, serial, session: effective.session ?? current.session ?? null, sessions, used: now });
+        await writeLock(dataDir, device, { ...current, serial, ...(runLock ? { run: true } : {}), session: effective.session ?? current.session ?? null, sessions, used: now });
         for (const other of myLocks) if (other.device !== device) await writeLock(dataDir, other.device, { ...other, used: now });
         return { ok: true };
       }
@@ -203,7 +203,7 @@ async function take(dataDir, device, owner, marker, { wait = WAIT_S, onWait, can
       }
 
       await unlink(fileOf(dataDir, device)).catch(() => {});
-      if (!(await create(dataDir, device, effective, new Date(now).toISOString(), now, serial))) return { retry: true };
+      if (!(await create(dataDir, device, effective, new Date(now).toISOString(), now, serial, runLock))) return { retry: true };
       for (const other of myLocks) await writeLock(dataDir, other.device, { ...other, used: now });
       return { ok: true };
     });
@@ -228,17 +228,29 @@ async function take(dataDir, device, owner, marker, { wait = WAIT_S, onWait, can
  * `shutdown(deviceId)`, when given, runs first (still under the lock) unless another project is waiting for the device.
  * ponytail: a caller that arrives during the shutdown itself still finds the device gone; it gets the tool's own error.
  */
-export async function release(dataDir, owner, device, shutdown) {
+export async function refresh(dataDir, device, owner) {
+  const { id } = await deviceIdentity(device);
+  return withGate(dataDir, async () => {
+    const path = fileOf(dataDir, id);
+    const lock = await readJson(path);
+    if (!mine(lock, owner) || !fresh(lock)) return false;
+    await writeLock(dataDir, id, { ...lock, used: Date.now() });
+    return true;
+  });
+}
+
+export async function release(dataDir, owner, device, shutdown, { run: runLock = false } = {}) {
   const identity = device ? await deviceIdentity(device) : null;
-  const names = device ? [basename(fileOf(dataDir, identity.id))] : await readdir(dirOf(dataDir)).catch(() => []);
+  const names = await readdir(dirOf(dataDir)).catch(() => []);
   const freed = [];
   for (const name of names.filter((n) => n.endsWith(".json"))) {
     const path = join(dirOf(dataDir), name);
     const lock = await readJson(path);
-    if (!mine(lock, owner)) continue;
+    if (!mine(lock, owner) || Boolean(lock?.run) !== runLock || (device && lock.device !== identity.id && lock.serial !== device)) continue;
     if (shutdown && !(await waiting(dataDir, lock.device))) await shutdown(lock.serial ?? lock.device).catch(() => {});
     const removed = await withGate(dataDir, async () => {
-      if (!mine(await readJson(path), owner)) return false;
+      const current = await readJson(path);
+      if (!mine(current, owner) || Boolean(current?.run) !== runLock || (device && current.device !== identity.id && current.serial !== device)) return false;
       return unlink(path).then(() => true, () => false);
     });
     if (removed) freed.push(lock.device);

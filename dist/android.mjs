@@ -31,6 +31,7 @@ async function exists(p) {
 }
 
 let sdkCache;
+const lockIds = new Map();
 export async function androidSdk() {
   if (sdkCache) return sdkCache;
   const roots = [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT, join(homedir(), "Library/Android/sdk")].filter(Boolean);
@@ -63,10 +64,13 @@ export async function listDevices() {
 
 export async function deviceLockId(serial) {
   if (serial.startsWith("emulator-") || /^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i.test(serial)) return serial;
+  if (lockIds.has(serial)) return lockIds.get(serial);
   const { adb } = await androidSdk();
   if (!adb) return serial;
   const result = await run(adb, ["-s", serial, "shell", "getprop", "ro.serialno"], 5000);
-  return result.ok && result.stdout.trim() ? result.stdout.trim() : serial;
+  const id = result.ok && result.stdout.trim() || serial;
+  lockIds.set(serial, id);
+  return id;
 }
 
 /** Current display rotation 0-3 (quarter turns). Android 10+ reports it in the window manager dump. */
