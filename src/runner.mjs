@@ -1,4 +1,4 @@
-// Run: one build/run job at a time for a Flutter or Gradle project, its output ring buffer, Stop,
+// Run: one build/run job per device for a Flutter or Gradle project, its output ring buffer, Stop,
 // Flutter hot reload/restart, and Flutter SDK installs. Project shapes and toolchain come from
 // project.mjs; this file only spawns processes and translates their output into job state.
 import { spawn } from "node:child_process";
@@ -16,20 +16,38 @@ const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 const KILL_AFTER = 5000; // SIGKILL a stopped process group that ignored SIGTERM
 const STOP_WAIT = 12000; // long enough for the two kill stages above
 
-let current = null; // the last job, kept after it ends so the view can show how it ended
-let lines = [];
+const INSTALL_KEY = ""; // slot for fvm installs, which have no device serial
+const jobs = new Map(); // serial (or INSTALL_KEY) -> last job, kept after it ends so the view can show how it ended
+const queues = new Map();
+let lastKey = null;
 let lastSeq = 0;
 let nextJobId = 1;
-let queue = Promise.resolve();
 
-// Jobs run in their own process groups, so they would outlive the server: end the current one with it.
-process.on("exit", () => current && killGroup(current, "SIGTERM"));
+// Jobs run in their own process groups, so they would outlive the server: end them with it.
+process.on("exit", () => {
+  for (const job of jobs.values()) killGroup(job, "SIGTERM");
+});
 for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.once(sig, () => process.exit(0));
 
+function keyFor(serial) {
+  if (typeof serial === "string" && serial.trim()) return serial.trim();
+  return lastKey;
+}
+
+function pickJob(serial) {
+  const key = keyFor(serial);
+  return key === null ? null : (jobs.get(key) ?? null);
+}
+
 /** start/stop/reload/build requests arrive from an HTTP server that handles them concurrently. */
-function serialize(task) {
-  const result = queue.then(task, task);
-  queue = result.then(() => {}, () => {});
+function serialize(key, task) {
+  const prev = queues.get(key) ?? Promise.resolve();
+  const result = prev.then(task, task);
+  const done = result.then(() => {}, () => {});
+  queues.set(key, done);
+  done.finally(() => {
+    if (queues.get(key) === done) queues.delete(key);
+  });
   return result;
 }
 
@@ -40,9 +58,11 @@ function delay(ms) {
 }
 
 function log(job, stream, text) {
-  if (job !== current) return; // a replaced job's late output must not land in the new job's log
-  lines.push({ seq: ++lastSeq, stream, text: stripAnsi(text) });
-  if (lines.length > MAX_LINES) lines.splice(0, lines.length - MAX_LINES);
+  if (jobs.get(job.key) !== job) return; // a replaced job's late output must not land in the new job's log
+  const seq = ++lastSeq;
+  job.lastSeq = seq;
+  job.lines.push({ seq, stream, text: stripAnsi(text) });
+  if (job.lines.length > MAX_LINES) job.lines.splice(0, job.lines.length - MAX_LINES);
 }
 
 function setPhase(job, phase, message) {
@@ -67,9 +87,10 @@ function jobView(job) {
 }
 
 function createJob(fields) {
-  lines = []; // a new job starts a new log; sequence numbers keep counting so old `since` values still work
+  const key = fields.serial ?? INSTALL_KEY;
   const job = {
     id: nextJobId++,
+    key,
     kind: fields.kind,
     path: fields.path,
     serial: fields.serial,
@@ -82,15 +103,20 @@ function createJob(fields) {
     child: null,
     stdin: null,
     stopping: false,
+    replacing: false,
     pending: new Map(),
     requestId: 0,
     killTimers: new Set(),
     lock: null,
+    released: null,
+    lines: [],
+    lastSeq, // sequence numbers keep counting across replaced jobs so old `since` values still work
     done: null,
     resolveDone: null,
   };
   job.done = new Promise((resolve) => (job.resolveDone = resolve));
-  current = job;
+  jobs.set(key, job);
+  lastKey = key;
   return job;
 }
 
@@ -100,7 +126,11 @@ function finish(job, phase, { error = null, message } = {}) {
   if (job.lock) {
     clearInterval(job.lock.beat);
     const { dataDir, owner } = job.lock;
-    shutdownIfOn(dataDir).then((shutdown) => freeLock(dataDir, owner, job.serial, shutdown)).catch(() => {});
+    job.lock = null;
+    const release = job.replacing
+      ? freeLock(dataDir, owner, job.serial)
+      : shutdownIfOn(dataDir).then((shutdown) => freeLock(dataDir, owner, job.serial, shutdown));
+    job.released = release.catch(() => {});
   }
   job.error = error;
   setPhase(job, phase, message);
@@ -240,13 +270,17 @@ async function holdDevice(job, owner, dataDir) {
   try {
     const held = await acquire(dataDir, job.serial, owner, {
       cancelled: () => job.stopping,
-      onWait: (other) => log(job, "info", `Waiting for ${other.project.name} to finish on ${job.serial}.`),
+      onWait: (other) => log(job, "info", `Waiting for ${other.project.name} to finish using Mobile Pane.`),
     });
     if (!held) return stopped(job), false;
   } catch (error) {
     return fail(job, error.message), false;
   }
-  if (TERMINAL.has(job.phase)) return freeLock(dataDir, owner, job.serial).catch(() => {}), false; // stopped while acquiring
+  if (job.stopping || TERMINAL.has(job.phase)) { // stopped while acquiring
+    await freeLock(dataDir, owner, job.serial).catch(() => {});
+    stopped(job);
+    return false;
+  }
   job.lock = lock;
   lock.beat = setInterval(() => ["building", "launching"].includes(job.phase) && touch(), 60000);
   lock.beat.unref?.();
@@ -439,9 +473,7 @@ async function runInstall(job, fvm, version) {
 
 // ---- public API -------------------------------------------------------------
 
-async function startRunLocked(body, dataDir) {
-  const serial = typeof body?.serial === "string" ? body.serial.trim() : "";
-  if (!serial) throw new Error("Pick a device first");
+async function startRunLocked(serial, body, dataDir) {
   const devices = await listDevices();
   if (!devices.some((device) => device.serial === serial && device.state === "device")) {
     throw new Error(`Device ${serial} is not connected`);
@@ -497,7 +529,7 @@ async function startRunLocked(body, dataDir) {
     throw new Error(pinned ? `Flutter ${pinned} is not installed. Install it from the Run panel first.` : "No Flutter SDK found. Install Flutter or run fvm install stable.");
   }
 
-  await stopRunLocked();
+  await stopRunLocked(serial, { replacing: true });
 
   const job = createJob({
     kind: project.type,
@@ -524,32 +556,36 @@ async function startRunLocked(body, dataDir) {
   return { ok: true, job: jobView(job) };
 }
 
-async function stopRunLocked() {
-  const job = current;
-  if (!job || TERMINAL.has(job.phase)) return;
-  if (!job.stopping) {
-    job.stopping = true;
-    setPhase(job, "stopping", "Stopping.");
-    if (job.kind === "flutter") {
-      if (job.appId) {
-        sendRequest(job, "app.stop", { appId: job.appId }).catch(() => {});
-        killLater(job, KILL_AFTER, "SIGTERM");
-        killLater(job, KILL_AFTER * 2, "SIGKILL");
+async function stopRunLocked(key, { replacing = false } = {}) {
+  const job = key === null ? null : (jobs.get(key) ?? null);
+  if (!job) return;
+  if (replacing) job.replacing = true;
+  if (!TERMINAL.has(job.phase)) {
+    if (!job.stopping) {
+      job.stopping = true;
+      setPhase(job, "stopping", "Stopping.");
+      if (job.kind === "flutter") {
+        if (job.appId) {
+          sendRequest(job, "app.stop", { appId: job.appId }).catch(() => {});
+          killLater(job, KILL_AFTER, "SIGTERM");
+          killLater(job, KILL_AFTER * 2, "SIGKILL");
+        } else {
+          killGroup(job, "SIGTERM");
+          killLater(job, KILL_AFTER, "SIGKILL");
+        }
       } else {
+        if (job.kind === "gradle" && job.appId) await forceStopApp(job);
         killGroup(job, "SIGTERM");
         killLater(job, KILL_AFTER, "SIGKILL");
       }
-    } else {
-      if (job.kind === "gradle" && job.appId) await forceStopApp(job);
-      killGroup(job, "SIGTERM");
-      killLater(job, KILL_AFTER, "SIGKILL");
     }
+    await Promise.race([job.done, delay(STOP_WAIT)]);
   }
-  await Promise.race([job.done, delay(STOP_WAIT)]);
+  if (job.released) await Promise.race([job.released, delay(STOP_WAIT)]);
 }
 
-async function reloadRunLocked(full) {
-  const job = current;
+async function reloadRunLocked(full, key) {
+  const job = key === null ? null : (jobs.get(key) ?? null);
   if (!job || job.kind !== "flutter" || job.mode !== "debug" || job.phase !== "running") {
     throw new Error("Hot reload is only available while a Flutter app runs in debug mode");
   }
@@ -570,7 +606,7 @@ async function installFlutterLocked(version) {
   const fvm = await findOnPath("fvm", ["/opt/homebrew/bin", "/usr/local/bin", join(homedir(), "fvm", "bin")]);
   if (!fvm) throw new Error("fvm not found. Install fvm (brew install fvm) to install Flutter versions.");
 
-  await stopRunLocked();
+  await stopRunLocked(INSTALL_KEY);
   const job = createJob({
     kind: "install",
     path: null,
@@ -586,29 +622,38 @@ async function installFlutterLocked(version) {
 }
 
 export function startRun(body, dataDir) {
-  return serialize(() => startRunLocked(body, dataDir));
+  const serial = typeof body?.serial === "string" ? body.serial.trim() : "";
+  if (!serial) return Promise.reject(new Error("Pick a device first"));
+  return serialize(serial, () => startRunLocked(serial, body, dataDir));
 }
 
-/** The device a Run job is still using, if any (the idle sweep leaves it alone). */
-export const runningSerial = () => (current && !TERMINAL.has(current.phase) ? current.serial : null);
+/** Devices a Run job is still using (the idle sweep leaves them alone). */
+export const runningSerials = () => [...jobs.values()].filter((job) => job.serial && !TERMINAL.has(job.phase)).map((job) => job.serial);
 
-export function stopRun() {
-  return serialize(stopRunLocked);
+// Kept for callers that have not switched to runningSerials() yet.
+export const runningSerial = () => runningSerials()[0] ?? null;
+
+export function stopRun(serial) {
+  const key = keyFor(serial);
+  if (key === null) return Promise.resolve();
+  return serialize(key, () => stopRunLocked(key));
 }
 
-export function reloadRun(full) {
-  return serialize(() => reloadRunLocked(full));
+export function reloadRun(full, serial) {
+  const key = keyFor(serial);
+  return serialize(key, () => reloadRunLocked(full, key));
 }
 
 export function installFlutter(version) {
-  return serialize(() => installFlutterLocked(version));
+  return serialize(INSTALL_KEY, () => installFlutterLocked(version));
 }
 
-export function runState(since = 0) {
+export function runState(since = 0, serial) {
+  const job = pickJob(serial);
   const after = Number(since) || 0;
   return {
-    job: jobView(current),
-    lines: lines.filter((line) => line.seq > after),
-    next: lastSeq,
+    job: jobView(job),
+    lines: job ? job.lines.filter((line) => line.seq > after) : [],
+    next: job ? job.lastSeq : 0,
   };
 }
