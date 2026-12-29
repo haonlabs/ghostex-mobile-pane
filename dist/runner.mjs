@@ -2,11 +2,12 @@
 // Flutter hot reload/restart, and Flutter SDK installs. Project shapes and toolchain come from
 // project.mjs; this file only spawns processes and translates their output into job state.
 import { spawn } from "node:child_process";
+import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { androidSdk, listDevices, run } from "./android.mjs";
-import { acquire, release as freeLock, projectOf } from "./device-lock.mjs";
+import { acquire, refresh, release as freeLock, projectOf } from "./device-lock.mjs";
 import { shutdownIfOn } from "./idle-shutdown.mjs";
 import { detectProject, findOnPath, listVariants, rememberProject, toolchain } from "./project.mjs";
 
@@ -36,7 +37,9 @@ function keyFor(serial) {
 
 function pickJob(serial) {
   const key = keyFor(serial);
-  return key === null ? null : (jobs.get(key) ?? null);
+  if (key === null) return null;
+  if (lastKey === INSTALL_KEY) return jobs.get(INSTALL_KEY) ?? null;
+  return jobs.get(key) ?? null;
 }
 
 /** start/stop/reload/build requests arrive from an HTTP server that handles them concurrently. */
@@ -93,6 +96,8 @@ function createJob(fields) {
     key,
     kind: fields.kind,
     path: fields.path,
+    pane: fields.pane ?? null,
+    owner: fields.owner ?? null,
     serial: fields.serial,
     label: fields.label,
     phase: fields.phase,
@@ -128,8 +133,8 @@ function finish(job, phase, { error = null, message } = {}) {
     const { dataDir, owner } = job.lock;
     job.lock = null;
     const release = job.replacing
-      ? freeLock(dataDir, owner, job.serial)
-      : shutdownIfOn(dataDir).then((shutdown) => freeLock(dataDir, owner, job.serial, shutdown));
+      ? freeLock(dataDir, owner, job.serial, undefined, { run: true })
+      : shutdownIfOn(dataDir).then((shutdown) => freeLock(dataDir, owner, job.serial, shutdown, { run: true }));
     job.released = release.catch(() => {});
   }
   job.error = error;
@@ -266,9 +271,10 @@ async function waitForPid(job, serial, appId) {
  */
 async function holdDevice(job, owner, dataDir) {
   const lock = { dataDir, owner, beat: null };
-  const touch = () => acquire(dataDir, job.serial, owner, { wait: 0 }).catch(() => {});
+  const touch = () => refresh(dataDir, job.serial, owner).catch(() => {});
   try {
     const held = await acquire(dataDir, job.serial, owner, {
+      run: true,
       cancelled: () => job.stopping,
       onWait: (other) => log(job, "info", `Waiting for ${other.project.name} to finish using Mobile Pane.`),
     });
@@ -277,7 +283,7 @@ async function holdDevice(job, owner, dataDir) {
     return fail(job, error.message), false;
   }
   if (job.stopping || TERMINAL.has(job.phase)) { // stopped while acquiring
-    await freeLock(dataDir, owner, job.serial).catch(() => {});
+    await freeLock(dataDir, owner, job.serial, undefined, { run: true }).catch(() => {});
     stopped(job);
     return false;
   }
@@ -473,6 +479,15 @@ async function runInstall(job, fvm, version) {
 
 // ---- public API -------------------------------------------------------------
 
+async function resolvePanePath(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    return await realpath(value.trim());
+  } catch {
+    return null;
+  }
+}
+
 async function startRunLocked(serial, body, dataDir) {
   const devices = await listDevices();
   if (!devices.some((device) => device.serial === serial && device.state === "device")) {
@@ -529,11 +544,20 @@ async function startRunLocked(serial, body, dataDir) {
     throw new Error(pinned ? `Flutter ${pinned} is not installed. Install it from the Run panel first.` : "No Flutter SDK found. Install Flutter or run fvm install stable.");
   }
 
+  const owner = await projectOf(project.path, { session: null });
+  const active = jobs.get(serial);
+  if (active && !TERMINAL.has(active.phase) && active.owner?.id !== owner.id) {
+    throw new Error(`Device ${serial} is running a job for project ${active.owner?.name ?? active.path}`);
+  }
+  const pane = await resolvePanePath(body?.panePath);
+
   await stopRunLocked(serial, { replacing: true });
 
   const job = createJob({
     kind: project.type,
     path: project.path,
+    pane,
+    owner,
     serial,
     label,
     phase: "building",
@@ -543,7 +567,6 @@ async function startRunLocked(serial, body, dataDir) {
   for (const note of tools.notes) log(job, "info", note);
   await rememberProject(dataDir, project, selection);
 
-  const owner = await projectOf(project.path, { session: null });
   const flow = holdDevice(job, owner, dataDir).then((held) => {
     if (!held) return;
     return project.type === "gradle" ? runGradle(job, project, tools, variant, serial) : runFlutter(job, project, tools, settings, serial);
@@ -632,6 +655,13 @@ export const runningSerials = () => [...jobs.values()].filter((job) => job.seria
 
 // Kept for callers that have not switched to runningSerials() yet.
 export const runningSerial = () => runningSerials()[0] ?? null;
+
+/** Pane project path a Run on this device was started from, while that job is active. */
+export function runPanePath(serial) {
+  const key = typeof serial === "string" ? serial.trim() : "";
+  const job = key ? jobs.get(key) : null;
+  return job && !TERMINAL.has(job.phase) ? job.pane ?? null : null;
+}
 
 export function stopRun(serial) {
   const key = keyFor(serial);
