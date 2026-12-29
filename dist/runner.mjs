@@ -511,7 +511,7 @@ async function startRunLocked(body, dataDir) {
   for (const note of tools.notes) log(job, "info", note);
   await rememberProject(dataDir, project, selection);
 
-  const owner = await projectOf(project.path);
+  const owner = await projectOf(project.path, { session: null });
   const flow = holdDevice(job, owner, dataDir).then((held) => {
     if (!held) return;
     return project.type === "gradle" ? runGradle(job, project, tools, variant, serial) : runFlutter(job, project, tools, settings, serial);

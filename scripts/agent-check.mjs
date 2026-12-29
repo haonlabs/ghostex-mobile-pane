@@ -1,22 +1,30 @@
 // node scripts/agent-check.mjs: the agent CLI never hangs, against a fake adb and a temp data dir. ~20 s.
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { acquire, projectOf } from "../src/device-lock.mjs";
 
 const cli = new URL("../src/agent-cli.mjs", import.meta.url).pathname;
 const root = await mkdtemp(join(tmpdir(), "agent-check-"));
-const [repo, outside, other, tools, data] = ["repo", "outside", "other", "sdk/platform-tools", "data"].map((d) => join(root, d));
-for (const d of [repo, outside, other, tools, data]) await mkdir(d, { recursive: true });
+const [repo, outside, other, otherRepo, tools, data] = ["repo", "outside", "other", "other-repo", "sdk/platform-tools", "data"].map((d) => join(root, d));
+for (const d of [repo, outside, other, otherRepo, tools, data]) await mkdir(d, { recursive: true });
 execFileSync("git", ["init", "-q"], { cwd: repo });
+execFileSync("git", ["init", "-q"], { cwd: otherRepo });
 
+const log = join(root, "adb.log");
+const rotation = join(root, "rotation");
+await writeFile(rotation, "0");
 const script = async (name, body) => {
   await writeFile(join(tools, name), `#!/bin/sh\n${body}\n`);
   await chmod(join(tools, name), 0o755);
 };
 await script("adb", `case "$*" in
 "devices -l") printf 'List of devices attached\\nfake-1 device model:Fake\\n';;
+*"wm size") printf 'Physical size: 1080x2400\\n';;
+*"dumpsys window displays") printf 'mRotation=%s\\n' "$(cat ${rotation})";;
+*"input swipe"*) printf '%s\\n' "$*" >> "${log}";;
 *"keyevent 3") exec sleep 60;;
 esac`);
 await script("xcrun", `echo '{"devices":{}}'`);
@@ -43,9 +51,47 @@ assert.equal((await call(repo, "S1:P1:A", "key", back)).ok, true);
 assert.match((await call(other, "S1:P1:B", "key", { ...back, wait: 1 })).error, /busy: in use by project repo since .*this call is from other/);
 
 // a `wait` that is not a number of seconds must not wait forever
-assert.match((await call(other, "S1:P1:B", "key", { ...back, wait: "soon" })).error, /wait must be/);
+for (const bad of ["soon", "", false, true, []]) {
+  assert.match((await call(other, "S1:P1:B", "key", { ...back, wait: bad })).error, /wait must be/);
+}
+await assert.rejects(acquire(data, "fake-1", await projectOf(other, { session: null }), { wait: null }), /wait must be/);
+
+// a second session in the same repo must not lock the first session out after a `cd`
+assert.equal((await call(repo, "S1:P1:B", "key", back)).ok, true);
+const stillMine = await call(outside, "S1:P1:A", "key", { ...back, wait: 1 });
+assert.equal(stillMine.ok, true, JSON.stringify(stillMine));
+assert.ok(stillMine.ms < 5000, `waited ${stillMine.ms} ms on its own lock`);
+assert.deepEqual((await call(outside, "S1:P1:A", "release")).released, ["fake-1"]);
+
+// a Run panel lock (or a subagent sharing the session ref) must not cross into another git repo
+const runOwner = await projectOf(repo, { session: null });
+assert.equal(runOwner.session, undefined);
+assert.equal(await acquire(data, "fake-1", runOwner, { wait: 0 }), true);
+assert.equal((await call(repo, "S1:P1:A", "key", back)).ok, true);
+assert.equal(await acquire(data, "fake-1", runOwner, { wait: 0 }), true);
+assert.match((await call(otherRepo, "S1:P1:A", "key", { ...back, wait: 0 })).error, /busy: in use by project repo/);
+assert.deepEqual((await call(otherRepo, "S1:P1:A", "release")).released, []);
+assert.deepEqual((await call(repo, "S1:P1:A", "release")).released, ["fake-1"]);
+
+assert.equal((await call(repo, "S1:P1:A", "key", back)).ok, true);
+assert.match((await call(otherRepo, "S1:P1:A", "key", { ...back, wait: 0 })).error, /busy: in use by project repo/);
+assert.deepEqual((await call(otherRepo, "S1:P1:A", "release")).released, []);
 
 // an adb that stops answering fails with a message saying so
 assert.match((await call(repo, "S1:P1:A", "key", { key: "home" })).error, /timed out after 15 s/);
+
+// swipe reaches adb in current-orientation pixels (the 0.9.12 assignment-to-const crash issued nothing)
+const swipes = async () => (await readFile(log, "utf8").catch(() => "")).split("\n").filter((l) => l.includes("input swipe"));
+assert.equal((await call(repo, "S1:P1:A", "swipe", { x1: 0.5, y1: 0.8, x2: 0.5, y2: 0.2 })).ok, true);
+assert.ok((await swipes()).at(-1).endsWith("input swipe 540 1920 540 480 300"), (await swipes()).at(-1));
+assert.equal((await call(repo, "S1:P1:A", "swipe", { x1: 0, y1: 0, x2: 1, y2: 1, ms: 10 })).ok, true);
+assert.ok((await swipes()).at(-1).endsWith("input swipe 0 0 1080 2400 50"), (await swipes()).at(-1));
+await writeFile(rotation, "1"); // landscape swaps width and height
+assert.equal((await call(repo, "S1:P1:A", "swipe", { x1: 0.5, y1: 0.8, x2: 0.5, y2: 0.2 })).ok, true);
+assert.ok((await swipes()).at(-1).endsWith("input swipe 1200 864 1200 216 300"), (await swipes()).at(-1));
+await writeFile(rotation, "0");
+const issued = (await swipes()).length;
+assert.match((await call(repo, "S1:P1:A", "swipe", { x1: 1.5, y1: 0, x2: 0, y2: 0 })).error, /x1 must be a number from 0 to 1/);
+assert.equal((await swipes()).length, issued);
 
 console.log("agent-check: ok");

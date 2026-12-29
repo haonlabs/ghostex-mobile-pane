@@ -18,12 +18,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * Who is calling: the git repository of `dir`, so every checkout and worktree of one repository counts as one project
  * (the Run panel and an agent inside that repository agree without asking Ghostex). Outside git: `dir` itself.
  */
-export async function projectOf(dir = process.cwd()) {
+export async function projectOf(dir = process.cwd(), { session = process.env.GHOSTEX_GLOBAL_SESSION_REF } = {}) {
   const git = await new Promise((resolve) =>
     execFile("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: dir, timeout: 5000 }, (e, out) => resolve(e ? "" : out.trim())));
-  const root = git.endsWith("/.git") ? dirname(git) : dir;
-  const ref = process.env.GHOSTEX_GLOBAL_SESSION_REF;
-  return { id: root, name: basename(root), ...(ref ? { session: ref } : {}) };
+  const inGit = git.endsWith("/.git");
+  const root = inGit ? dirname(git) : dir;
+  return { id: root, name: basename(root), inGit, ...(session ? { session } : {}) };
 }
 
 async function read(dataDir, device) {
@@ -46,15 +46,21 @@ async function waiting(dataDir, device) {
 
 const fresh = (lock, stale = STALE_MS) => lock && Date.now() - lock.used < stale;
 
+const hasSession = (lock, session) => !!session && (lock?.session === session || (Array.isArray(lock?.sessions) && lock.sessions.includes(session)));
+
 // The session counts too: an agent that `cd`s out of its repository must not wait on its own lock.
-const mine = (lock, owner) => lock?.project.id === owner.id || (!!owner.session && lock?.session === owner.session);
+// Two different git repos never match on session (protects Run panel and subagents in another repo).
+const mine = (lock, owner) =>
+  lock?.project?.id === owner.id || (!(lock?.project?.inGit !== false && owner.inGit) && hasSession(lock, owner.session));
 
 /** Creates the lock file complete or not at all: write a temp file, then hard-link it into place (fails if it exists). */
 async function create(dataDir, device, owner, since) {
   await mkdir(dirOf(dataDir), { recursive: true });
   const path = fileOf(dataDir, device);
   const tmp = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}`;
-  await writeFile(tmp, JSON.stringify({ device, project: { id: owner.id, name: owner.name }, session: owner.session ?? null, since, used: Date.now() }));
+  const project = { id: owner.id, name: owner.name, ...(owner.inGit !== undefined ? { inGit: owner.inGit } : {}) };
+  const sessions = owner.session ? [owner.session] : [];
+  await writeFile(tmp, JSON.stringify({ device, project, session: owner.session ?? null, sessions, since, used: Date.now() }));
   try {
     await link(tmp, path);
     return true;
@@ -82,8 +88,8 @@ export async function acquire(dataDir, device, owner, opts = {}) {
 
 async function take(dataDir, device, owner, marker, { wait = WAIT_S, onWait, cancelled, stale = STALE_MS, poll = POLL_MS }) {
   // NaN would never reach the deadline.
-  if (!(Number(wait) >= 0)) throw new Error("wait must be a number of seconds, 0 or more");
-  const limit = Math.min(Number(wait), WAIT_S);
+  if (typeof wait !== "number" || !Number.isFinite(wait) || wait < 0) throw new Error("wait must be a number of seconds, 0 or more");
+  const limit = Math.min(wait, WAIT_S);
   const deadline = Date.now() + limit * 1000;
   let seen = null;
   for (;;) {
@@ -91,7 +97,8 @@ async function take(dataDir, device, owner, marker, { wait = WAIT_S, onWait, can
     if (fresh(lock, stale) && mine(lock, owner)) {
       // Same project or session: refresh the clock (temp file + rename, so a reader never sees half a file).
       const tmp = `${fileOf(dataDir, device)}.${process.pid}.t`;
-      await writeFile(tmp, JSON.stringify({ ...lock, session: owner.session ?? lock.session, used: Date.now() }));
+      const sessions = [...new Set([...(lock.sessions ?? []), ...(lock.session ? [lock.session] : []), ...(owner.session ? [owner.session] : [])])];
+      await writeFile(tmp, JSON.stringify({ ...lock, session: owner.session ?? lock.session ?? null, sessions, used: Date.now() }));
       await rename(tmp, fileOf(dataDir, device));
       return true;
     }

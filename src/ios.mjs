@@ -96,7 +96,10 @@ export async function simInput(udid, frames) {
   const helper = await ensureHelper(udid);
   const ws = new WebSocket(`ws://127.0.0.1:${helper.port}/helper/${udid}/ws`);
   await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("the serve-sim helper did not answer in 10 s")), 10000);
+    const timer = setTimeout(() => {
+      reject(new Error("the serve-sim helper did not answer in 10 s"));
+      ws.close();
+    }, 10000);
     ws.onopen = () => resolve(clearTimeout(timer));
     ws.onerror = () => reject((clearTimeout(timer), new Error("could not connect to the serve-sim helper")));
   });
