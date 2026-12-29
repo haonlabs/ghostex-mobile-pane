@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- A project can use two devices at once, shown side by side with their own buttons: automatically when the project holds two, or with **Tampilkan di samping** in the device menu.
+- Turns between projects: two projects can use different physical phones at the same time, emulators and Simulators are used by one project at a time, and a third device for a project is refused. A phone connected over USB and Wi-Fi counts as one.
+- A device another project holds is no longer shown; the device menu marks it **Dipakai <project>**.
+- Run keeps a job, log, Stop and hot reload per device, so two devices can run at once, and an app still running keeps its device lock. The Run panel is hidden while two devices are showing.
+- Agent actions without `device` use the device your project already holds, or the only free one. A name matching several devices is now an error, and `release` works for a disconnected device.
+- **Restart adb** is always at the bottom of **Devices**, and asks to confirm when it would disconnect a device or a Run.
 - Agent `tap`, `swipe`, `type`, `key`, `install` and `launch` no longer hang after a `cd` out of the project folder: the agent session keeps its own device lock. A device busy with another project now fails after 60 seconds by default (was 10 minutes; `wait` still raises it), and adb, `simctl` and serve-sim calls that stop answering fail with a timeout message.
 
 ## [0.9.12] - {PR_MERGE_DATE}
