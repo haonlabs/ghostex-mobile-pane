@@ -111,7 +111,8 @@ const knownHosts = () => readFile(join(process.env.ANDROID_USER_HOME ?? join(hom
 
 /** adb names a Wi-Fi phone `ip:port` (adb connect) or `<service name>._adb-tls-connect._tcp` (adb's mDNS). */
 const matches = (serial, name, address) => serial === address || (!!name && serial.startsWith(`${name}.`));
-const serialOf = (devices, name, address) => devices.find((d) => d.state === "device" && matches(d.serial, name, address))?.serial ?? null;
+const serialOf = (devices, name, address) =>
+  devices.find((d) => d.state === "device" && [d.serial, ...(d.aliases ?? [])].some((s) => matches(s, name, address)))?.serial ?? null;
 
 // ---- pair and connect --------------------------------------------------------------
 

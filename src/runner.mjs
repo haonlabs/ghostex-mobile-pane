@@ -490,9 +490,11 @@ async function resolvePanePath(value) {
 
 async function startRunLocked(serial, body, dataDir) {
   const devices = await listDevices();
-  if (!devices.some((device) => device.serial === serial && device.state === "device")) {
+  const connected = devices.find((device) => device.state === "device" && (device.serial === serial || device.aliases?.includes(serial)));
+  if (!connected) {
     throw new Error(`Device ${serial} is not connected`);
   }
+  serial = connected.serial;
 
   const project = await detectProject(body?.path);
   let variant = null;

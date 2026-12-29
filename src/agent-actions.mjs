@@ -99,13 +99,13 @@ async function settled(all) {
 async function listedDevices() {
   const [android, sims] = await Promise.all([listDevices(), listSims()]);
   return [
-    ...android.map((d) => ({ device: d.serial, platform: "android", name: d.model, state: d.state === "device" ? "ready" : d.state })),
+    ...android.map((d) => ({ device: d.serial, platform: "android", name: d.model, state: d.state === "device" ? "ready" : d.state, aliases: d.aliases ?? [d.serial] })),
     ...sims.filter((s) => s.state !== "stopped").map((s) => ({ device: s.udid, platform: "ios", name: `${s.name} (${s.runtime})`, state: s.state === "running" ? "ready" : s.state })),
   ];
 }
 
 function matchDevice(list, device) {
-  const exact = list.find((d) => d.device === device);
+  const exact = list.find((d) => d.device === device || d.aliases?.includes(device));
   if (exact) return exact;
   const q = String(device).toLowerCase();
   const matches = list.filter((d) => d.name.toLowerCase().includes(q));

@@ -399,7 +399,7 @@ const request = (obj) => send(JSON.stringify(obj));
 /** Every device the switcher can show: adb devices and booted/booting simulators. */
 function toTargets(devices, sims) {
   return [
-    ...devices.map((d) => ({ key: `android:${d.serial}`, kind: "android", id: d.serial, short: d.model || d.serial, label: `${d.model} (${d.serial})`, ready: d.state === "device", note: d.state })),
+    ...devices.map((d) => ({ key: `android:${d.serial}`, kind: "android", id: d.serial, aliases: d.aliases ?? [], short: d.model || d.serial, label: `${d.model} (${d.serial})`, ready: d.state === "device", note: d.state })),
     ...sims.filter((s) => s.state !== "stopped").map((s) => ({ key: `ios:${s.udid}`, kind: "ios", id: s.udid, short: s.name, label: `${s.name} (${s.runtime})`, ready: s.state === "running", note: s.state })),
   ];
 }
@@ -423,10 +423,16 @@ function mineTargets(targets) {
   });
 }
 
+function indexTargets(targets) {
+  const byKey = new Map(targets.map((target) => [target.key, target]));
+  for (const target of targets) for (const alias of target.aliases ?? []) byKey.set(`android:${alias}`, target);
+  return byKey;
+}
+
 async function fetchTargets() {
   const [devices, sims] = await Promise.all([fetch("/devices").then((r) => r.json()), fetch("/sims").then((r) => r.json())]);
   const targets = toTargets(devices, sims);
-  targetsByKey = new Map(targets.map((target) => [target.key, target]));
+  targetsByKey = indexTargets(targets);
   return targets;
 }
 
@@ -548,7 +554,7 @@ async function loadTargets(preferKey) {
       embedKey.startsWith("ios:") ? fetch("/sims").then((r) => r.json()) : [],
     ]);
     if (seq !== loadSeq) return;
-    const target = toTargets(devices, sims).find((t) => t.key === embedKey);
+    const target = toTargets(devices, sims).find((t) => t.key === embedKey || (t.aliases ?? []).includes(embedKey.slice(embedKey.indexOf(":") + 1)));
     if (!target) {
       stop();
       setEmbedCaption(embedKey.replace(/^(?:android|ios):/, ""), "", embedKey);
@@ -799,7 +805,7 @@ async function refreshPanel() {
   renderPanel(avds, sims);
   await renderWifi(wifi);
   const targets = toTargets(devices, sims);
-  targetsByKey = new Map(targets.map((target) => [target.key, target]));
+  targetsByKey = indexTargets(targets);
   renderRunning(targets, slotKeys.length === 2 ? selectedSlotKey : current?.key);
   let readyKey = null;
   if (waitingFor?.startsWith("avd:")) {

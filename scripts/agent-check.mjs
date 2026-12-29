@@ -131,9 +131,13 @@ assert.match((await call(repo, "S1:P1:A", "key", { ...back, wait: 0 })).error, /
 await writeFile(devicesFile, "List of devices attached\nusb-phone device model:Phone\nwifi-phone device model:Phone\n");
 assert.equal((await call(repo, "S1:P1:A", "key", back)).ok, true);
 const seenOne = await call(repo, "S1:P1:A", "devices");
-assert.equal(seenOne.find((d) => d.device === "usb-phone").lock.mine, true);
-assert.equal(seenOne.find((d) => d.device === "wifi-phone").lock.mine, true);
+const onePhone = seenOne.filter((d) => d.platform === "android");
+assert.equal(onePhone.length, 1, JSON.stringify(seenOne));
+assert.equal(onePhone[0].device, "usb-phone");
+assert.deepEqual([...onePhone[0].aliases].sort(), ["usb-phone", "wifi-phone"]);
+assert.equal(onePhone[0].lock.mine, true);
 const again = await call(repo, "S1:P1:A", "key", { ...back, wait: 0 });
+assert.equal((await call(repo, "S1:P1:A", "key", { ...back, device: "wifi-phone", wait: 0 })).ok, true);
 assert.equal(again.ok, true, JSON.stringify(again));
 assert.ok(again.ms < 5000, `waited ${again.ms} ms on its own lock`);
 assert.match((await call(other, "S1:P1:B", "key", { ...back, wait: 0 })).error, /busy: in use by project repo/);

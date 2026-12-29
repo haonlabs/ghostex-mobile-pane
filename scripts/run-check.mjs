@@ -38,8 +38,8 @@ await script(
 if [ "$1" = "-s" ]; then serial="$2"; shift 2; fi
 echo "adb $serial $*" >> "$ADB_LOG"
 case "$*" in
-  "devices -l") printf 'List of devices attached\\nfake-1 device model:Fake\\nfake-2 device model:Fake\\n';;
-  "shell getprop ro.serialno") printf '%s\\n' "$serial";;
+  "devices -l") printf 'List of devices attached\\nfake-1 device model:Fake\\nfake-1-wifi device model:Fake\\nfake-2 device model:Fake\\n';;
+  "shell getprop ro.serialno") if [ "$serial" = "fake-1-wifi" ]; then echo fake-1; else printf '%s\\n' "$serial"; fi;;
   "shell am force-stop "*) echo "force-stop $serial" >> "$ADB_LOG";;
   "shell monkey "*) printf 'Events injected: 1\\n';;
   "shell pidof "*) if [ "$serial" = "fake-1" ]; then echo 1001; else echo 1002; fi;;
@@ -176,6 +176,14 @@ await waitRunning(["fake-1"]);
 await stopRun("fake-1");
 assert.deepEqual(await lockFiles(), []);
 assert.equal(runPanePath("fake-1"), null);
+
+// a Run started through the Wi-Fi alias runs on the one physical device
+const viaAlias = await startRun(body("fake-1-wifi"), dataDir);
+assert.equal(viaAlias.ok, true);
+assert.equal(viaAlias.job.serial, "fake-1");
+await waitRunning(["fake-1"]);
+await stopRun("fake-1");
+assert.deepEqual(await lockFiles(), []);
 
 clearTimeout(guard);
 await new Promise((resolve) => process.stdout.write("run-check: ok\n", resolve));

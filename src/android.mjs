@@ -45,13 +45,15 @@ export async function androidSdk() {
   return { sdk: null, adb: null, emulator: null };
 }
 
-/** `adb devices -l` → [{ serial, state, model }] */
+const transportRank = (serial) => (serial.endsWith("._adb-tls-connect._tcp") ? 1 : serial.includes(":") ? 2 : 0);
+
+/** `adb devices -l` → [{ serial, state, model, aliases }], one entry per physical device (by ro.serialno). */
 export async function listDevices() {
   const { adb } = await androidSdk();
   if (!adb) return [];
   const { ok, stdout } = await run(adb, ["devices", "-l"]);
   if (!ok) return [];
-  return stdout
+  const raw = stdout
     .split("\n")
     .slice(1)
     .filter(Boolean)
@@ -60,6 +62,18 @@ export async function listDevices() {
       const model = rest.find((r) => r.startsWith("model:"))?.slice(6).replaceAll("_", " ");
       return { serial, state, model: model ?? serial };
     });
+  const ids = await Promise.all(raw.map((d) => deviceLockId(d.serial)));
+  const groups = new Map();
+  raw.forEach((d, i) => {
+    if (!groups.has(ids[i])) groups.set(ids[i], []);
+    groups.get(ids[i]).push(d);
+  });
+  return [...groups.values()].map((group) => {
+    const best = [...group].sort(
+      (a, b) => Number(b.state === "device") - Number(a.state === "device") || transportRank(a.serial) - transportRank(b.serial) || a.serial.localeCompare(b.serial),
+    )[0];
+    return { ...best, aliases: group.map((d) => d.serial) };
+  });
 }
 
 export async function deviceLockId(serial) {

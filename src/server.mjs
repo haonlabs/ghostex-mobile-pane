@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { join, dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { acceptWebSocket } from "./ws.mjs";
-import { androidSdk, listDevices, listAvds, startAvd, stopAvd, run, startScrcpy, rotatePhone, CONTROL_RESET_VIDEO } from "./android.mjs";
+import { androidSdk, listDevices, listAvds, startAvd, stopAvd, run, startScrcpy, rotatePhone, deviceLockId, CONTROL_RESET_VIDEO } from "./android.mjs";
 import { listSims, bootSim, shutdownSim, startSimStream, ALLOWED_INPUT_TAGS } from "./ios.mjs";
 import { grpcEndpoint, startGrpcStream } from "./emulator-grpc.mjs";
 import { wifiState, connectPhone, startQr, cancelQr, restartAdb } from "./wifi.mjs";
@@ -159,7 +159,7 @@ async function streamVideo(ws, url) {
     if (m.type === "resetVideo") hub.requestKey();
     if (m.type === "rotate") rotateDevice(serial, session);
   };
-  hub = await joinHub(`scrcpy:${serial}`, ws, (h) => {
+  hub = await joinHub(`scrcpy:${await deviceLockId(serial)}`, ws, (h) => {
     h.requestKey = () => h.session?.sendControl(CONTROL_RESET_VIDEO);
     // A new stream starts with config + keyframe by itself. Only a viewer joining a running stream
     // needs one asked for (and RESET_VIDEO before capture has started stops scrcpy-server).
