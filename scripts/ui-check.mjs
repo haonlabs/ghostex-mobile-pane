@@ -15,6 +15,7 @@ const state = {
   devices: [],
   locks: {},
   locksDelay: 0,
+  wifi: { phones: [], pairing: [], qr: null },
   runStates: [],
   runStarts: [],
   requests: [],
@@ -43,7 +44,7 @@ const server = createServer(async (req, res) => {
     if (state.locksDelay) await sleep(state.locksDelay);
     return json(res, state.locks);
   }
-  if (url.pathname === "/wifi") return json(res, { phones: [], pairing: [], qr: null });
+  if (url.pathname === "/wifi") return json(res, state.wifi);
   if (url.pathname === "/settings") return json(res, { shutdownIdle: false });
   if (url.pathname === "/run/projects") return json(res, { recents: [], suggested: state.project, current: true });
   if (url.pathname === "/run/variants") return json(res, {
@@ -228,7 +229,7 @@ try {
   await sleep(1500);
   const afterReload = state.requests.filter((path) => path.includes("embed=android%3APHONE1") || path.includes("embed=android%3APHONE2")).length;
   assert.ok(afterReload > beforeReload, "refresh reloads slot frames");
-  await evaluate(`document.querySelector('[aria-label="Tutup slot Pixel B"]').click()`);
+  await evaluate(`document.querySelector('[aria-label="Close slot Pixel B"]').click()`);
   await waitFor(`document.getElementById("switchName").textContent === "Pixel A"`);
   assert.equal(await evaluate(`document.documentElement.classList.contains("slots")`), false);
   assert.deepEqual(await frameKeys(), []);
@@ -263,7 +264,7 @@ try {
   await open();
   await waitFor(`document.getElementById("switchName").textContent === "Pixel B"`);
 
-  // 4. Lock changes re-pick a free phone; release clears "Dipakai"; foreign slot is dropped.
+  // 4. Lock changes re-pick a free phone; release clears "In use by"; a locked slot stays visible, marked in use and not selectable.
   state.devices = [
     { serial: "PHONE1", model: "Pixel A", state: "device" },
     { serial: "PHONE2", model: "Pixel B", state: "device" },
@@ -284,11 +285,52 @@ try {
   await open();
   await waitFor(`document.querySelectorAll("#stage iframe").length === 2`);
   state.locks = { ...lock("Other", ["PHONE1"], false), ...lock("Mock", ["PHONE2"]) };
-  await waitFor(`!document.documentElement.classList.contains("slots") && document.getElementById("switchName").textContent === "Pixel B"`, 6000);
-  assert.deepEqual(await frameKeys(), []);
+  const lockedSlot = await waitFor(`(() => {
+    const frames = [...document.querySelectorAll("#stage iframe")];
+    const find = (key) => frames.find((f) => new URL(f.src).searchParams.get("embed") === key);
+    const phone1 = find("android:PHONE1");
+    const phone2 = find("android:PHONE2");
+    if (phone1?.contentWindow?.document.getElementById("status")?.textContent !== "In use by Other") return null;
+    if (phone1.getAttribute("aria-current") !== "false" || phone2?.getAttribute("aria-current") !== "true") return null;
+    return {
+      phone1Title: phone1.title,
+      phone1InUse: phone1.contentWindow.document.querySelector("#stage .inUse")?.textContent ?? "",
+      phone2Canvas: Boolean(phone2?.contentWindow?.document.querySelector("#stage canvas")),
+    };
+  })()`, 6000);
+  assert.match(lockedSlot.phone1Title, /in use by Other/);
+  assert.match(lockedSlot.phone1InUse, /Pixel A/);
+  assert.match(lockedSlot.phone1InUse, /In use by Other/);
+  assert.equal(lockedSlot.phone2Canvas, true);
+  await evaluate(`document.getElementById("deviceSwitch").click()`);
+  await waitFor(`document.getElementById("devicesPanel").matches(":popover-open")`);
+  const runningRows = await waitFor(`(() => {
+    const rows = [...document.querySelectorAll("#runningList .row.run")].map((el) => ({ text: el.textContent, disabled: el.disabled }));
+    return rows.some((r) => r.text.includes("In use by Other")) ? rows : null;
+  })()`);
+  const rowA = runningRows.find((r) => r.text.includes("Pixel A"));
+  const rowB = runningRows.find((r) => r.text.includes("Pixel B"));
+  assert.equal(rowA?.disabled, true);
+  assert.match(rowA?.text ?? "", /In use by Other/);
+  assert.equal(rowB?.disabled, false);
+  assert.equal(await evaluate(`Boolean(document.querySelector('[aria-label="Close slot Pixel A"]'))`), true);
+  assert.equal(await evaluate(`Boolean(document.querySelector('[aria-label="Show beside Pixel A"]'))`), false);
+  await evaluate(`document.getElementById("devicesPanel").hidePopover()`);
+  await evaluate(`(() => {
+    const f = [...document.querySelectorAll("#stage iframe")].find((f) => new URL(f.src).searchParams.get("embed") === "android:PHONE1");
+    f.contentWindow.document.dispatchEvent(new f.contentWindow.PointerEvent("pointerdown", { bubbles: true }));
+  })()`);
+  await sleep(100);
+  assert.equal(await evaluate(`[...document.querySelectorAll("#stage iframe")].find((f) => new URL(f.src).searchParams.get("embed") === "android:PHONE1").getAttribute("aria-current")`), "false");
+  assert.equal(await evaluate(`[...document.querySelectorAll("#stage iframe")].find((f) => new URL(f.src).searchParams.get("embed") === "android:PHONE2").getAttribute("aria-current")`), "true");
+  state.locks = lock("Mock", ["PHONE1", "PHONE2"]);
+  await waitFor(`(() => {
+    const f = [...document.querySelectorAll("#stage iframe")].find((f) => new URL(f.src).searchParams.get("embed") === "android:PHONE1");
+    return f?.contentWindow?.document.querySelector("#stage canvas") && f.title === "Device PHONE1";
+  })()`, 6000);
   await shot("w33-after-foreign-lock");
 
-  // 5. Foreign Wi-Fi lock is recognized through its alias.
+  // 5. Foreign Wi-Fi lock is recognized through its alias and stays visible in both Running and Wi-Fi rows.
   state.devices = [
     { serial: "192.0.2.5:5555", model: "Pixel A", state: "device" },
     { serial: "PHONE2", model: "Pixel B", state: "device" },
@@ -297,6 +339,14 @@ try {
     ...lock("Other", ["PHONE1"], false),
     ...lock("Other", ["192.0.2.5:5555"], false),
   };
+  state.wifi = {
+    phones: [
+      { name: "studio-other", model: "Pixel A", address: "192.0.2.5:5555", paired: true, serial: "192.0.2.5:5555" },
+      { name: "studio-free", model: "Pixel B", address: "192.0.2.6:5556", paired: true, serial: "192.0.2.6:5556" },
+    ],
+    pairing: [],
+    qr: null,
+  };
   await open();
   await waitFor(`document.getElementById("switchName").textContent === "Pixel B"`);
   const wifiRow = await evaluate(`(() => {
@@ -304,10 +354,35 @@ try {
     return row ? { disabled: row.disabled, text: row.textContent } : null;
   })()`);
   assert.equal(wifiRow?.disabled, true);
-  assert.match(wifiRow?.text ?? "", /Dipakai Other/);
+  assert.match(wifiRow?.text ?? "", /In use by Other/);
   await evaluate(`document.getElementById("deviceSwitch").click()`);
   await waitFor(`document.getElementById("devicesPanel").matches(":popover-open")`);
-  await shot("w33-foreign-wifi-hidden");
+  const wifiRows = await waitFor(`(() => {
+    const rows = [...document.querySelectorAll("#wifiList .row")].map((el) => ({ text: el.textContent, disabled: el.querySelector("button")?.disabled }));
+    return rows.some((r) => /In use by Other/.test(r.text)) ? rows : null;
+  })()`);
+  const lockedWifi = wifiRows.find((r) => r.text.includes("Pixel A"));
+  const freeWifi = wifiRows.find((r) => r.text.includes("Pixel B"));
+  assert.equal(lockedWifi?.disabled, true);
+  assert.match(lockedWifi?.text ?? "", /In use by Other/);
+  assert.equal(freeWifi?.disabled, false);
+  await shot("w33-foreign-wifi-locked");
+
+  // 5b. With only a locked device the stage keeps showing it as in use.
+  state.devices = [{ serial: "PHONE1", model: "Pixel A", state: "device" }];
+  state.locks = lock("Other", ["PHONE1"], false);
+  state.wifi = { phones: [], pairing: [], qr: null };
+  await open();
+  await waitFor(`(() => {
+    const el = document.querySelector("#stage .inUse");
+    return el?.textContent.includes("Pixel A") && el.textContent.includes("In use by Other");
+  })()`);
+  assert.equal(await evaluate(`Boolean(document.querySelector("#stage canvas"))`), false);
+  assert.match(await evaluate(`document.getElementById("status").textContent`), /In use by Other/);
+  assert.equal(await evaluate(`document.getElementById("switchName").textContent`), "Pixel A");
+  assert.equal(await evaluate(`document.getElementById("switchKind").textContent`), "in use");
+  await evaluate(`document.getElementById("devicesPanel").hidePopover()`);
+  await shot("w33-in-use-stage");
 
   // 6. Flutter install polls and finishes with no device selected.
   state.devices = [];

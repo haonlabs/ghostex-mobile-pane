@@ -99,7 +99,7 @@ const issued = (await swipes()).length;
 assert.match((await call(repo, "S1:P1:A", "swipe", { x1: 1.5, y1: 0, x2: 0, y2: 0 })).error, /x1 must be a number from 0 to 1/);
 assert.equal((await swipes()).length, issued);
 
-// two projects, two phones and an emulator: picking, sharing and turn-taking
+// two projects, two phones and an emulator: picking, sharing and per-device locks
 assert.deepEqual((await call(repo, "S1:P1:A", "release")).released, ["fake-1"]);
 await writeFile(devicesFile, "List of devices attached\nfake-1 device model:Fake\nfake-2 device model:Fake\n");
 assert.match((await call(repo, "S1:P1:A", "key", { ...back, device: "Fake" })).error, /several devices match/);
@@ -113,10 +113,11 @@ assert.equal(seen.find((d) => d.device === "fake-1").lock.mine, false);
 assert.equal(seen.find((d) => d.device === "fake-2").lock.mine, true);
 assert.match((await call(other, "S1:P1:B", "key", { ...back, device: "fake-1", wait: 0 })).error, /busy: in use by project repo/);
 await writeFile(devicesFile, "List of devices attached\nfake-1 device model:Fake\nfake-2 device model:Fake\nemulator-5554 device model:Pixel\n");
-assert.match((await call(repo, "S1:P1:A", "key", { ...back, device: "emulator-5554", wait: 0 })).error, /busy: in use by project other since/);
+assert.equal((await call(repo, "S1:P1:A", "key", { ...back, device: "emulator-5554", wait: 0 })).ok, true);
 assert.deepEqual((await call(other, "S1:P1:B", "release")).released, ["fake-2"]);
 assert.equal((await call(repo, "S1:P1:A", "key", { ...back, device: "emulator-5554" })).ok, true);
-assert.match((await call(other, "S1:P1:B", "key", { ...back, device: "fake-2", wait: 0 })).error, /busy: in use by project repo/);
+assert.equal((await call(other, "S1:P1:B", "key", { ...back, device: "fake-2", wait: 0 })).ok, true);
+assert.match((await call(other, "S1:P1:B", "key", { ...back, device: "emulator-5554", wait: 0 })).error, /busy: in use by project repo/);
 assert.match((await call(repo, "S1:P1:A", "key", { ...back, device: "fake-2", wait: 0 })).error, /already holds 2 devices/);
 const twoHeld = await call(repo, "S1:P1:A", "key", { ...back, wait: 0 });
 assert.match(twoHeld.error, /this project holds 2 devices, pass "device":/);
@@ -125,6 +126,7 @@ await writeFile(devicesFile, "List of devices attached\nfake-2 device model:Fake
 assert.deepEqual((await call(repo, "S1:P1:A", "release", { device: "fake-1" })).released, ["fake-1"]);
 assert.equal((await call(repo, "S1:P1:A", "key", { ...back, wait: 0 })).ok, true);
 assert.deepEqual((await call(repo, "S1:P1:A", "release")).released, ["emulator-5554"]);
+assert.deepEqual((await call(other, "S1:P1:B", "release")).released, ["fake-2"]);
 assert.match((await call(repo, "S1:P1:A", "key", { ...back, wait: 0 })).error, /several devices are ready, pass "device":/);
 
 // one phone on USB and Wi-Fi is one device when picking and when counting held locks
